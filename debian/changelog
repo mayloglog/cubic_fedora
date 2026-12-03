@@ -1,3 +1,18 @@
+cubic-fedora (2026.12.28-fedora1) noble; urgency=low
+
+  * Live initramfs protection now applies to every disk whose boot
+    configuration uses root=live:..., not only to the Fedora family.
+    Dracut-based Debian family images (such as Ubuntu-Mini) now rebuild
+    a chroot kernel's initramfs with dmsquash-live, validate it before
+    and after copying it to the disk, and get their volume id
+    automatically aligned with the boot configurations.
+  * Fast mode no longer skips copying the boot files of live-root disks.
+  * Fixed the "currently running kernel" note: the full kernel release
+    is now compared instead of a truncated version.
+  * Added a GitHub Actions workflow that builds the .deb package.
+
+ -- Fedora Edition <fedora@example.com>  Thu, 03 Dec 2026 17:38:12 +0800
+
 cubic-fedora (2026.12.27-fedora1) noble; urgency=low
 
   * Renamed the misspelled distribution name to "Fedora" throughout the

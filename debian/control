@@ -1,7 +1,7 @@
 Source:             cubic-fedora
 Section:            admin
 Priority:           optional
-Maintainer:         PJ Singh <psingh.cubic@gmail.com>
+Maintainer:         Fedora Edition <fedora@example.com>
 Standards-Version:  4.7.2
 Build-Depends:
                     debhelper (>=11.1),
@@ -67,8 +67,8 @@ Build-Depends:
 #                   Required for xorriso
                     xorriso (>=1.4.8)
 X-Python3-Version:  >= 3.6
-Vcs-Git:            https://git.launchpad.net/cubic
-Homepage:           https://github.com/PJ-Singh-001/Cubic
+Vcs-Git:            https://github.com/mayloglog/cubic_fedora.git
+Homepage:           https://github.com/mayloglog/cubic_fedora
 
 Package:            cubic-fedora
 Architecture:       all
@@ -137,8 +137,6 @@ Depends:
                     systemd-container (>=237),
 #                   Required for xorriso
                     xorriso (>=1.4.8)
-Recommends:
-#                   N/A
 Description: Wizard to create a customized Ubuntu and Fedora Live ISO image.
   Cubic Fedora (Cubic_fedora) is a GUI wizard to create a customized Live ISO
   image for Ubuntu, Debian, and Fedora based distributions. It is the Fedora

@@ -34,12 +34,13 @@ Other adaptations:
 - The package page removal list emits Kickstart exclusion snippets (`%packages -pkg`) for the Fedora family
 - Boot parameters are corrected automatically during generation: SELinux enforcing mode is switched to permissive (`enforcing=0`, because a Debian host cannot keep the SELinux labels stored in the ext4 extended attributes and PID 1 would abort with "Permission denied"), and `rd.live.check` is removed to avoid false "media damaged" results. Both changes are idempotent and do not affect user-defined parameters
 - The media check MD5 (`implantisomd5`) is embedded again after generation: the default Fedora live boot entry is "Test this media" (`rd.live.check`), which relies on the checksum area embedded in the ISO; recompressing the content without updating the checksum makes the machine halt with a checksum error, so this version re-embeds it automatically
-- The volume label is corrected automatically during generation: the `root=live:CDLABEL/LABEL` labels actually referenced by the boot configurations are scanned and the custom label is aligned with them (the configuration embedded in the ESP image `efiboot.img` cannot be rewritten, so the configuration wins). The Fedora family keeps the original label by default
+- The volume label is corrected automatically during generation: the `root=live:CDLABEL/LABEL` labels actually referenced by the boot configurations are scanned and the custom label is aligned with them (the configuration embedded in the ESP image `efiboot.img` cannot be rewritten, so the configuration wins). This applies to every disk that boots through a live root, including dracut-based Debian family images; disks without a live root keep the original label
 - initramfs files compressed with Zstandard (zstd) are supported
 - **Kernel selection now works for Fedora**: the selected vmlinuz / initramfs are copied over the loader paths that the boot configurations actually reference (for example `/boot/x86_64/loader/linux|initrd` and `/images/pxeboot/vmlinuz|initrd.img`). The paths stay the same, so both BIOS and UEFI (including the configuration embedded in `efiboot.img`) point at the replaced files
 - **Manually choose the ISO kernel or the chroot kernel**: the Options → Kernel page now has a source selector and a "Refresh list" button; the kernels found in the original ISO and in the chroot `/boot` are listed separately, and the selection of each source is remembered independently. When scanning a Fedora ISO, unconventional kernel file names referenced by the boot configurations (such as `/boot/x86_64/loader/linux`) are parsed, and the relative `initrd=initrd.img` form used by isolinux is supported
-- **Automatic live initramfs rebuild and verification**: when a chroot kernel is selected, Cubic first rebuilds a live initramfs with `dmsquash-live livenet` inside the chroot using dracut and only then copies it to the ISO. Before the rebuild the complete kernel release is restored from the vmlinuz file name (for example `7.3.4-300.fc45.x86_64`) and checked against `/lib/modules`, and a dracut failure is no longer reported as success. After writing, the gzip/xz/bzip2/zstd/lz4 compressed cpio archives are parsed directly to confirm that every initrd contains `dmsquash-live`; if not, generation is aborted and the commands needed to fix it are shown, so no ISO that stops in dracut is produced
-- **Fast generation mode**: even when "reuse the compressed Linux file system" is selected, the Fedora family still applies the selected kernel to the boot files; note that `/usr/lib/modules` inside the squashfs still holds the old kernel module tree, so use the normal generation flow for a complete and usable ISO
+- **Automatic live initramfs rebuild and verification**: for any disk whose boot configuration uses `root=live:...` (Fedora family and dracut-based Debian family images such as Ubuntu-Mini), selecting a chroot kernel makes Cubic rebuild a live initramfs with `dmsquash-live livenet` inside the chroot using dracut before copying it to the ISO. Before the rebuild the complete kernel release is restored from the vmlinuz file name (for example `7.3.4-300.fc45.x86_64`) and checked against `/lib/modules`, and a dracut failure is no longer reported as success. After writing, the gzip/xz/bzip2/zstd/lz4 compressed cpio archives are parsed directly to confirm that every initrd contains `dmsquash-live`; if not, generation is aborted and the commands needed to fix it are shown, so no ISO that stops in dracut is produced. Disks without `root=live:` (standard casper/initramfs-tools images) keep the original behavior
+- **Fast generation mode**: even when "reuse the compressed Linux file system" is selected, live-root disks still apply the selected kernel to the boot files; note that `/usr/lib/modules` inside the squashfs still holds the old kernel module tree, so use the normal generation flow for a complete and usable ISO
+- **GitHub Actions**: `.github/workflows/build-deb.yml` builds the binary `.deb` on every push, pull request and tag, and uploads it as an artifact
 - When the boot directory cannot be recognized (for example UKI images), the original boot files and configurations are kept and nothing is rewritten
 - When SELinux on the host is Enforcing, it is switched to Permissive before entering the chroot and restored afterwards
 - All long running commands (rsync / unsquashfs / mksquashfs and so on) specify a working directory explicitly, which immunizes them against `getcwd()` failures caused by an unmounted start directory
@@ -68,14 +69,14 @@ Other adaptations:
 ```bash
 sudo dnf install -y rpm-build rpmdevtools   # or: zypper in rpm-build
 rpmdev-setuptree
-cp cubic-fedora-2026.12.27-fedora1.tar.gz ~/rpmbuild/SOURCES/
+cp cubic-fedora-2026.12.28-fedora1.tar.gz ~/rpmbuild/SOURCES/
 ```
 
 `~/rpmbuild/SPECS/cubic-fedora.spec`:
 
 ```spec
 Name:           cubic-fedora
-Version:        2026.12.27
+Version:        2026.12.28
 Release:        1%{?dist}
 Summary:        Wizard to create customized Fedora / Ubuntu Live ISOs (Cubic fork)
 License:        GPL-3.0-only
@@ -128,15 +129,15 @@ install -m 644 usr/share/man/man1/%{name}.1 %{buildroot}%{_mandir}/man1/
 %{_mandir}/man1/%{name}.1*
 
 %changelog
-* Thu Nov 26 2026 maylog <mayloglog@users.noreply.github.com> - 2026.12.27-1
+* Thu Dec 03 2026 maylog <mayloglog@users.noreply.github.com> - 2026.12.28-1
 - Kernel selection is written to the loader paths; the volume label, SELinux and the media checksum are corrected automatically
 ```
 
 Package the source tree (without `debian/`) and build:
 
 ```bash
-tar -czf ~/rpmbuild/SOURCES/cubic-fedora-2026.12.27-fedora1.tar.gz \
-    --transform 's,^,cubic-fedora-2026.12.27/,' usr README.md
+tar -czf ~/rpmbuild/SOURCES/cubic-fedora-2026.12.28-fedora1.tar.gz \
+    --transform 's,^,cubic-fedora-2026.12.28/,' usr README.md
 rpmbuild -bb ~/rpmbuild/SPECS/cubic-fedora.spec
 sudo dnf install ~/rpmbuild/RPMS/noarch/cubic-fedora-*.rpm
 ```
@@ -153,7 +154,7 @@ sudo pacman -S --needed base-devel git
 
 ```bash
 pkgname=cubic-fedora
-pkgver=2026.12.27
+pkgver=2026.12.28
 pkgrel=1
 pkgdesc='Wizard to create customized Fedora / Ubuntu Live ISOs (Cubic fork)'
 arch=('any')
@@ -256,12 +257,13 @@ Cubic 原版仅支持 Debian 系（casper）布局。Fedora 的 Live 镜像使�
 - 软件包页移除清单对 Fedora 系输出 Kickstart 排除片段（`%packages -pkg`）
 - 生成时自动修正引导参数：SELinux 强制模式改为宽容（`enforcing=0`，Debian 宿主机无法保留 ext4 扩展属性中的 SELinux 标签，否则 PID1 因 Permission denied 中止）；自动移除 `rd.live.check` 避免误判媒体损坏；均幂等，不影响用户自定义参数
 - 生成后自动植入媒体检查 MD5（`implantisomd5`）：Fedora live 默认引导项是 "Test this media"（`rd.live.check`），依赖嵌入 ISO 的校验区；仅重新压缩内容而不更新校验会导致校验失败 halt，本版本自动生成后重新植入
-- 生成阶段自动纠正卷标：扫描引导配置中实际引用的 `root=live:CDLABEL/LABEL` 标签，将自定义卷标自动对齐（ESP 镜像 efiboot.img 内嵌的配置无法改写，因此以配置为准）。Fedora 系默认保留原卷标
+- 生成阶段自动纠正卷标：扫描引导配置中实际引用的 `root=live:CDLABEL/LABEL` 标签，将自定义卷标自动对齐（ESP 镜像 efiboot.img 内嵌的配置无法改写，因此以配置为准）。该处理覆盖所有通过 live root 启动的镜像（包括 dracut 驱动的 Debian 系镜像）；无 live root 的镜像保留原卷标
 - initramfs 支持 Zstandard（zstd）压缩格式
 - **内核选择对 Fedora 生效**：生成时把选定的 vmlinuz / initramfs 覆盖写入引导配置实际引用的 loader 路径（如 `/boot/x86_64/loader/linux|initrd`、`/images/pxeboot/vmlinuz|initrd.img`），路径不变 → BIOS 与 UEFI（含 efiboot.img 内嵌配置）都指向替换后的文件
 - **手动选择 ISO 内核或 chroot 内核**：Options → Kernel 页新增来源切换与“Refresh list”；可分别查看原始 ISO 与 chroot `/boot` 中找到的内核，并独立记住每个来源的选择。扫描 Fedora ISO 时会解析引导配置中 `linux`/`initrd` 等非常规文件名（如 `/boot/x86_64/loader/linux`），并支持 isolinux 的 `initrd=initrd.img` 相对路径
-- **Live initramfs 自动重建与校验**：选择 chroot 内核生成时，Cubic 会先在 chroot 内用 dracut 重建带 `dmsquash-live livenet` 的 live initramfs，再复制到 ISO；重建前会用 vmlinuz 文件名还原完整内核发布号（如 `7.3.4-300.fc45.x86_64`）并确认 `/lib/modules` 中存在对应目录，dracut 失败不再被误报为成功。写入后还会直接解析 gzip/xz/bzip2/zstd/lz4 压缩的 cpio，确认每个 initrd 都含 `dmsquash-live`，不含就中止生成并给出修复命令，避免产出停在 dracut 的 ISO
-- **快速生成模式**：Fedora 系即使勾选“复用已压缩的 Linux 文件系统”，仍会应用所选内核到引导文件；但 squashfs 内的 `/usr/lib/modules` 仍是旧内核模块树，要得到完整可用的 ISO 请走正常生成流程
+- **Live initramfs 自动重建与校验**：对于引导配置中使用 `root=live:...` 的所有镜像（Fedora 系，以及 Ubuntu-Mini 这类 dracut 驱动的 Debian 系镜像），选择 chroot 内核生成时，Cubic 会先在 chroot 内用 dracut 重建带 `dmsquash-live livenet` 的 live initramfs，再复制到 ISO；重建前会用 vmlinuz 文件名还原完整内核发布号（如 `7.3.4-300.fc45.x86_64`）并确认 `/lib/modules` 中存在对应目录，dracut 失败不再被误报为成功。写入后还会直接解析 gzip/xz/bzip2/zstd/lz4 压缩的 cpio，确认每个 initrd 都含 `dmsquash-live`，不含就中止生成并给出修复命令，避免产出停在 dracut 的 ISO。无 `root=live:` 的镜像（标准 casper/initramfs-tools）保持原有行为
+- **GitHub Actions**：`.github/workflows/build-deb.yml` 会在每次 push、pull request 和 tag 时构建二进制 `.deb`，并作为 artifact 上传
+- **快速生成模式**：使用 live root 的镜像即使勾选“复用已压缩的 Linux 文件系统”，仍会应用所选内核到引导文件；但 squashfs 内的 `/usr/lib/modules` 仍是旧内核模块树，要得到完整可用的 ISO 请走正常生成流程
 - 引导目录未识别（如 UKI 镜像）时保留原始引导文件与配置，不做改写
 - 宿主机 SELinux 处于 Enforcing 时，进入 chroot 前自动切换 Permissive、退出后恢复
 - 全部长时命令（rsync / unsquashfs / mksquashfs 等）显式指定工作目录，免疫启动目录被卸载导致的 `getcwd()` 失败
@@ -290,14 +292,14 @@ Cubic 原版仅支持 Debian 系（casper）布局。Fedora 的 Live 镜像使�
 ```bash
 sudo dnf install -y rpm-build rpmdevtools   # 或 zypper in rpm-build
 rpmdev-setuptree
-cp cubic-fedora-2026.12.27-fedora1.tar.gz ~/rpmbuild/SOURCES/
+cp cubic-fedora-2026.12.28-fedora1.tar.gz ~/rpmbuild/SOURCES/
 ```
 
 `~/rpmbuild/SPECS/cubic-fedora.spec`：
 
 ```spec
 Name:           cubic-fedora
-Version:        2026.12.27
+Version:        2026.12.28
 Release:        1%{?dist}
 Summary:        Wizard to create customized Fedora / Ubuntu Live ISOs (Cubic fork)
 License:        GPL-3.0-only
@@ -348,15 +350,15 @@ install -m 644 usr/share/man/man1/%{name}.1 %{buildroot}%{_mandir}/man1/
 %{_mandir}/man1/%{name}.1*
 
 %changelog
-* Thu Nov 26 2026 maylog <mayloglog@users.noreply.github.com> - 2026.12.27-1
+* Thu Dec 03 2026 maylog <mayloglog@users.noreply.github.com> - 2026.12.28-1
 - 内核选择写入 loader 路径；卷标/SELinux/媒体校验自动修正
 ```
 
 打包源码树（去掉 `debian/`）后构建：
 
 ```bash
-tar -czf ~/rpmbuild/SOURCES/cubic-fedora-2026.12.27-fedora1.tar.gz \
-    --transform 's,^,cubic-fedora-2026.12.27/,' usr README.md
+tar -czf ~/rpmbuild/SOURCES/cubic-fedora-2026.12.28-fedora1.tar.gz \
+    --transform 's,^,cubic-fedora-2026.12.28/,' usr README.md
 rpmbuild -bb ~/rpmbuild/SPECS/cubic-fedora.spec
 sudo dnf install ~/rpmbuild/RPMS/noarch/cubic-fedora-*.rpm
 ```
@@ -373,7 +375,7 @@ sudo pacman -S --needed base-devel git
 
 ```bash
 pkgname=cubic-fedora
-pkgver=2026.12.27
+pkgver=2026.12.28
 pkgrel=1
 pkgdesc='Wizard to create customized Fedora / Ubuntu Live ISOs (Cubic fork)'
 arch=('any')
