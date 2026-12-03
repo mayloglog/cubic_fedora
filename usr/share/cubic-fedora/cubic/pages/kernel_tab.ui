@@ -45,7 +45,57 @@
       <column type="gchararray"/>
       <!-- column-name Select -->
       <column type="gboolean"/>
+      <!-- column-name Source -->
+      <column type="gchararray"/>
     </columns>
+  </object>
+  <object class="GtkBox" id="kernel_tab__source_box">
+    <property name="visible">True</property>
+    <property name="can-focus">False</property>
+    <property name="orientation">horizontal</property>
+    <property name="spacing">12</property>
+    <property name="margin-left">24</property>
+    <property name="margin-right">24</property>
+    <property name="margin-top">6</property>
+    <property name="margin-bottom">6</property>
+    <child>
+      <object class="GtkLabel" id="kernel_tab__source_label">
+        <property name="visible">True</property>
+        <property name="can-focus">False</property>
+        <property name="label" translatable="yes">Kernel source:</property>
+        <property name="xalign">0</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkComboBoxText" id="kernel_tab__source_combo_box">
+        <property name="visible">True</property>
+        <property name="can-focus">True</property>
+        <property name="tooltip-text" translatable="yes">Choose whether the ISO boot kernel or the kernel installed in the chroot is used to bootstrap the customized disk.</property>
+        <signal name="changed" handler="on_changed__kernel_tab__source_combo_box" swapped="no"/>
+        <items>
+          <item translatable="yes">ISO kernel (original disk)</item>
+          <item translatable="yes">Chroot kernel (custom root /boot)</item>
+        </items>
+      </object>
+    </child>
+    <child>
+      <object class="GtkButton" id="kernel_tab__refresh_button">
+        <property name="visible">True</property>
+        <property name="can-focus">True</property>
+        <property name="label" translatable="yes">Refresh list</property>
+        <property name="tooltip-text" translatable="yes">Rescan kernels after installing a new kernel in the chroot terminal.</property>
+        <signal name="clicked" handler="on_clicked__kernel_tab__refresh_button" swapped="no"/>
+      </object>
+    </child>
+    <child>
+      <object class="GtkLabel" id="kernel_tab__source_status_label">
+        <property name="visible">True</property>
+        <property name="can-focus">False</property>
+        <property name="hexpand">True</property>
+        <property name="label"> </property>
+        <property name="xalign">0</property>
+      </object>
+    </child>
   </object>
   <object class="GtkScrolledWindow" id="kernel_tab__scrolled_window">
     <property name="visible">True</property>

@@ -38,10 +38,16 @@
 # Imports
 ########################################################################
 
+import bz2
 import getpass
+import gzip
 import locale
+import lzma
 import os
+import posixpath
 import re
+import shutil
+import subprocess
 import sys
 import time
 
@@ -174,14 +180,22 @@ def enter(action, old_page=None):
         # Copy boot files
         # --------------------------------------------------------------
 
-        if model.options.reuse_squashfs_image:
-            # Fast mode: the boot files are already on the custom disk
-            # (from a previous Generate run); reuse them.
+        # In fast mode the boot files of a previous Generate run are
+        # normally reused. For disks that boot through a live root
+        # (root=live:...), this would silently ignore the kernel selected
+        # on the Kernel tab, so the selected kernel/initramfs are still
+        # copied into the loader paths. The squashfs image itself is
+        # still reused (see below), and a warning is logged because its
+        # /usr/lib/modules tree will keep the modules of the original
+        # kernel.
+        if model.options.reuse_squashfs_image and not _disk_uses_dracut_live_root():
             logger.log_value('Skip. The boot files are reused', 'Reuse squashfs image')
             displayer.update_status('generate_page__copy_boot_files', OK)
             displayer.update_label('generate_page__copy_boot_files_message', 'Skipped. The existing boot files are reused.', False)
             time.sleep(SLEEP_0500_MS)
         else:
+            if model.options.reuse_squashfs_image:
+                logger.log_value('Warning', 'Fast mode reuses the compressed file system; the selected kernel is copied to the boot loader paths, but the live root still contains the modules of the previous kernel. Run a normal Generate to rebuild the compressed file system.')
             displayer.update_status('generate_page__copy_boot_files', PROCESSING)
             time.sleep(SLEEP_0500_MS)
             is_error = copy_kernel_files()
@@ -460,6 +474,67 @@ def leave(action, new_page=None):
 # ----------------------------------------------------------------------
 
 
+def _select_kernel_index():
+    """
+    Get the index of the selected kernel from the kernel tab list.
+
+    The kernel details rows are:
+      0: version_name, 1: vmlinuz_file_name, 2: new_vmlinuz_file_name,
+      3: initrd_file_name, 4: new_initrd_file_name, 5: directory,
+      6: note, 7: is_selected.
+
+    Returns:
+    selected_index : int
+        The index of the selected kernel (0, if none is selected).
+    """
+
+    list_store = model.builder.get_object('kernel_tab__list_store')
+    for selected_index, kernel_details in enumerate(list_store):
+        if kernel_details[7]:
+            break
+    else:
+        selected_index = 0
+    logger.log_value('The selected kernel is index number', selected_index)
+    return selected_index
+
+
+def _disk_uses_dracut_live_root():
+    """
+    Return True when any boot configuration of the custom disk passes a
+    ``root=live:`` parameter to the kernel.
+
+    A live root is handled by the dracut ``dmsquash-live`` module, so the
+    initrd used by such a disk must contain that module. This is a
+    property of the boot configuration, not of the distribution family:
+    Fedora disks use it, and so do dracut-based Debian family disks such
+    as Ubuntu-Mini.
+    """
+
+    for file_path, text in _for_each_boot_configuration_file():
+        if re.search(r'root=live:', text, re.IGNORECASE):
+            logger.log_value(
+                'The disk uses a dracut live root',
+                os.path.relpath(file_path, model.project.custom_disk_directory))
+            return True
+    return False
+
+
+def _live_kernel_install_hint(release_name):
+    """Return the chroot command that installs the matching kernel."""
+
+    if model.project.distro_family == 'fedora':
+        return f'sudo dnf install -y kernel-core-{release_name}'
+    return f'sudo apt install -y linux-image-{release_name}'
+
+
+def _live_dracut_install_hint():
+    """Return the chroot command that installs the dracut live modules."""
+
+    if model.project.distro_family == 'fedora':
+        return 'sudo dnf install -y dracut dracut-live dracut-squash dracut-config-generic'
+    return 'sudo apt install -y dracut dracut-live  (or a dracut build providing dmsquash-live)'
+
+
 def copy_kernel_files():
     """
     Copies vmlinuz & initrd files to the custom disk.
@@ -469,21 +544,25 @@ def copy_kernel_files():
     # Vmlinuz & Initrd
     # ------------------------------------------------------------------
 
-    # For Fedora family projects (Fedora, Feidora, etc.), if the boot
-    # directory was not identified during the analysis (the kernel may
-    # be embedded in a unified kernel image, or stored in an
-    # unrecognized location), skip copying the kernel files. The
-    # original boot files were copied to the custom disk on the Extract
-    # page, so the customized disk still boots as before.
-    if model.project.distro_family == 'fedora' and not model.layout.casper_directory:
-        logger.log_label('Update the vmlinuz boot file')
-        logger.log_value('Skip. The boot directory was not identified for the distribution family', model.project.distro_family)
-        message = 'Success. The original boot files are retained.'
-        displayer.update_label('generate_page__copy_boot_files_message', message, False)
-        displayer.update_status('generate_page__copy_boot_files', OK)
-        return False  # (No error)
+    # Fedora family disks (Fedora, CentOS Stream, RHEL, etc.): the boot
+    # configurations reference the boot files by absolute paths inside
+    # the disk image (for example, "/boot/x86_64/loader/linux"), and
+    # the boot directory is typically not identified (the casper
+    # concept is Debian family specific). Apply the selected kernel to
+    # the files that the boot configurations actually reference.
+    if model.project.distro_family == 'fedora':
+        time.sleep(SLEEP_0500_MS)
+        return _copy_fedora_kernel_files(_select_kernel_index())
 
     time.sleep(SLEEP_0500_MS)
+
+    # Debian family disks normally use casper + initramfs-tools, which do
+    # not need the dracut live modules. However, some Debian family
+    # images (for example Ubuntu-Mini) boot through dracut and pass
+    # root=live:... to the kernel. Detect that from the boot
+    # configuration so that such disks get the same live initramfs
+    # protection as Fedora family disks.
+    uses_live_root = _disk_uses_dracut_live_root()
 
     logger.log_label('Identify the selected kernel')
 
@@ -508,6 +587,11 @@ def copy_kernel_files():
 
     # Get the selected directory.
     source_directory = list_store[selected_index][5]
+
+    # Get the source of the selected kernel (ISO or chroot). Gtk.TreeModelRow
+    # is indexable but has no len(); check the model's column count.
+    source = list_store[selected_index][8] if list_store.get_n_columns() > 8 else model.kernel_source
+    source = source or model.kernel_source
 
     # Get the target directory.
     target_directory = os.path.join(model.project.custom_disk_directory, model.layout.casper_directory)
@@ -578,6 +662,27 @@ def copy_kernel_files():
     target_file_path = os.path.join(target_directory, target_file_name)
     user = getpass.getuser()
 
+    # A live root needs a dracut live initramfs. When the kernel comes
+    # from the chroot, its regular installed-system initramfs is
+    # hostonly and lacks dmsquash-live, so rebuild it in the chroot
+    # before copying it onto the disk.
+    if uses_live_root and source == 'chroot':
+        version_name = list_store[selected_index][0]
+        vmlinuz_file_name = list_store[selected_index][1]
+        release_name = _get_kernel_release_name(vmlinuz_file_name, version_name)
+
+        is_error, message = _rebuild_live_initramfs(source_file_name, version_name, release_name)
+        if is_error:
+            displayer.update_label('generate_page__copy_boot_files_message', message, True)
+            displayer.update_status('generate_page__copy_boot_files', ERROR)
+            return True  # (Error)
+
+        is_valid, message = _validate_live_initramfs(source_file_path, version_name, release_name)
+        if not is_valid:
+            displayer.update_label('generate_page__copy_boot_files_message', message, True)
+            displayer.update_status('generate_page__copy_boot_files', ERROR)
+            return True  # (Error)
+
     # Delete existing initrd* files in the target directory. Do not
     # remove a file if it matches the target file name, because it will
     # be efficiently updated by rsync.
@@ -602,6 +707,31 @@ def copy_kernel_files():
         logger.log_value('Do not propagate exception', exception)
         return True  # (Error)
 
+    # Verify that the initrd written to the disk can actually handle
+    # root=live:CDLABEL=... . This does not require lsinitrd on the host.
+    if uses_live_root:
+        has_live = _initramfs_has_live_modules(target_file_path)
+        if has_live is False:
+            if source == 'chroot':
+                hint = (
+                    f'The kernel release must match /lib/modules ({release_name}).'
+                    f'{os.linesep}Open the Terminal page and run: '
+                    f'{_live_kernel_install_hint(release_name)}'
+                    f'{os.linesep}{_live_dracut_install_hint()}'
+                )
+            else:
+                hint = 'Select the original ISO kernel as the source on the Kernel tab.'
+            message = (
+                f'Error. The initrd written to {target_file_name} does not contain the dracut '
+                'dmsquash-live module. The generated ISO would stop in dracut with '
+                '"Don\'t know how to handle root=live:...".'
+                f'{os.linesep}{hint}'
+            )
+            logger.log_value('Error. The initrd on the disk is not a live initramfs', target_file_name)
+            displayer.update_label('generate_page__copy_boot_files_message', message, True)
+            displayer.update_status('generate_page__copy_boot_files', ERROR)
+            return True  # (Error)
+
     # Workaround for Pop!_OS.
     # Create a symlink from initrd.gz to initrd.*.
     # Workaround for Bug #1900917, "Kernel Panic on Boot After
@@ -619,6 +749,402 @@ def copy_kernel_files():
         file_utilities.create_link(directory_path, file_name, link_name)
 
     message = 'Success.'
+    displayer.update_label('generate_page__copy_boot_files_message', message, False)
+    displayer.update_status('generate_page__copy_boot_files', OK)
+    return False  # (No error)
+
+
+def _resolve_boot_file_path(config_file_path, file_name):
+    """
+    Resolve a kernel/initrd path referenced by a boot configuration file.
+    Isolinux configurations usually use relative names such as
+    "initrd=initrd.img", while GRUB uses absolute paths such as
+    "/images/pxeboot/initrd.img".
+    """
+
+    if file_name.startswith('/'):
+        return posixpath.normpath(file_name)
+
+    config_directory = os.path.dirname(config_file_path)
+    relative_directory = os.path.relpath(config_directory, model.project.custom_disk_directory)
+    relative_directory = relative_directory.replace(os.path.sep, '/')
+    if relative_directory in ('.', ''):
+        return posixpath.normpath('/' + file_name)
+    return posixpath.normpath('/' + relative_directory + '/' + file_name)
+
+
+def _decompress_initramfs(data, file_path):
+    """
+    Return the uncompressed cpio bytes of an initramfs, or None when the
+    compression format is not supported on this host.
+    """
+
+    if data[:2] == b'\x1f\x8b':
+        return gzip.decompress(data)
+    if data[:6] == b'\xfd7zXZ\x00':
+        return lzma.decompress(data)
+    if data[:3] == b'BZh':
+        return bz2.decompress(data)
+    if data[:6] in (b'070701', b'070702'):
+        return data  # Already an uncompressed newc cpio archive.
+
+    # zstd is the dracut default on recent Fedora releases. Python 3.14
+    # ships compression.zstd; older hosts may have the zstandard module or
+    # the zstd command line tool.
+    if data[:4] == b'\x28\xb5\x2f\xfd':
+        try:
+            from compression import zstd
+            return zstd.decompress(data)
+        except Exception:
+            pass
+        try:
+            import zstandard
+            return zstandard.ZstdDecompressor().decompress(data)
+        except Exception:
+            pass
+        if shutil.which('zstd'):
+            result = subprocess.run(
+                ['zstd', '-dc', file_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if result.returncode == 0:
+                return result.stdout
+        return None
+
+    # lz4 is less common but still used by some dracut configurations.
+    if data[:4] == b'\x04\x22\x4d\x18':
+        if shutil.which('lz4'):
+            result = subprocess.run(
+                ['lz4', '-dc', file_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if result.returncode == 0:
+                return result.stdout
+        return None
+
+    return None
+
+
+def _initramfs_has_live_modules(file_path):
+    """
+    Check an initramfs for the dracut live modules without relying on
+    lsinitrd being installed on the host.
+
+    Returns True / False, or None when the format can not be inspected.
+    """
+
+    try:
+        with open(file_path, 'rb') as file:
+            data = file.read()
+        uncompressed = _decompress_initramfs(data, file_path)
+    except Exception as exception:
+        logger.log_value('Warning. Unable to inspect initramfs', exception)
+        return None
+
+    if uncompressed is None:
+        logger.log_value('Skip. Unsupported initramfs compression', file_path)
+        return None
+
+    return b'dmsquash-live' in uncompressed
+
+
+def _get_kernel_release_name(vmlinuz_file_name, version_name):
+    """
+    Return the full kernel release expected by /lib/modules.
+
+    The kernel list may contain a display version that was truncated by
+    an older scan (for example "7.3.4-300").  The vmlinuz file name
+    carries the complete release ("vmlinuz-7.3.4-300.fc45.x86_64"),
+    which is what dracut needs.
+    """
+
+    file_name = os.path.basename(str(vmlinuz_file_name or ''))
+    release = re.sub(r'^(?:vmlinuz|linux|kernel)[-_]?', '', file_name, flags=re.IGNORECASE)
+    release = re.sub(r'\.efi$', '', release, flags=re.IGNORECASE)
+    if release and re.search(r'\d', release) and release != file_name:
+        return release
+    return version_name
+
+
+def _identify_fedora_loader_targets():
+    """
+    Identify the boot loader kernel and initrd files of the custom disk
+    (Fedora family).
+
+    The paths are collected from the boot configurations copied to the
+    custom disk (the "linux", "linuxefi", "kernel", "initrd", and
+    "initrdefi" directives, and the "initrd=" token of the isolatedinux
+    "APPEND" line), together with a set of common fallback locations.
+    Only paths of files that exist on the custom disk are returned, so
+    that the boot configurations (including the configuration embedded
+    in the EFI system partition image, which can not be rewritten)
+    continue to reference files that exist, now holding the selected
+    kernel.
+
+    Returns:
+    kernel_targets : list of (disk_path, local_path)
+    initrd_targets : list of (disk_path, local_path)
+    """
+
+    logger.log_label('Identify the Fedora boot loader files')
+
+    kernel_paths = []
+    initrd_paths = []
+    for file_path, text in _for_each_boot_configuration_file():
+        # GRUB uses absolute paths; Isolinux commonly uses relative names.
+        for match in re.finditer(r'(?im)^\s*(?:linux|linuxefi|kernel)\s+(?:\([^\s)]+\)\s*)?([^\s"$]+)', text):
+            kernel_paths.append(_resolve_boot_file_path(file_path, match.group(1)))
+        for match in re.finditer(r'(?im)^\s*(?:initrd|initrdefi)\s+(?:\([^\s)]+\)\s*)?([^\s"$]+)', text):
+            initrd_paths.append(_resolve_boot_file_path(file_path, match.group(1)))
+        for match in re.finditer(r'(?i)\binitrd=([^\s"$]+)', text):
+            initrd_paths.append(_resolve_boot_file_path(file_path, match.group(1)))
+
+    # Common fallback locations (in case the configurations reference
+    # the files through variables or live inside an EFI image).
+    for path in (
+        '/boot/x86_64/loader/linux',
+        '/boot/x86_64/loader/kernel',
+        '/images/pxeboot/vmlinuz',
+        '/isolinux/vmlinuz',
+    ):
+        kernel_paths.append(path)
+    for path in (
+        '/boot/x86_64/loader/initrd',
+        '/images/pxeboot/initrd.img',
+        '/isolinux/initrd.img',
+        '/isolinux/initrd0.img',
+    ):
+        initrd_paths.append(path)
+
+    def resolve(paths):
+        targets = []
+        for disk_path in dict.fromkeys(paths):
+            local_path = os.path.join(model.project.custom_disk_directory, disk_path.lstrip('/\\'))
+            if os.path.isfile(local_path):
+                targets.append((disk_path, local_path))
+        return targets
+
+    kernel_targets = resolve(kernel_paths)
+    initrd_targets = resolve(initrd_paths)
+    logger.log_value('The boot loader kernel files are', [disk_path for disk_path, _ in kernel_targets])
+    logger.log_value('The boot loader initrd files are', [disk_path for disk_path, _ in initrd_targets])
+    return kernel_targets, initrd_targets
+
+
+def _validate_live_initramfs(initrd_file_path, version_name, release_name):
+    """
+    Verify that a chroot initramfs contains the dracut live modules
+    required by a Fedora live ISO. An initramfs generated by a normal
+    installed-system dracut run is hostonly and lacks dmsquash-live;
+    copying it onto the ISO makes the guest stop in dracut with a
+    "root=live:... is not handled" fatal error.
+
+    The archive is inspected directly, without relying on lsinitrd being
+    installed on the host. lsinitrd is used only as a fallback when the
+    compression format cannot be read directly.
+
+    Returns:
+    (is_valid, message)
+    """
+
+    has_live = _initramfs_has_live_modules(initrd_file_path)
+    if has_live is True:
+        logger.log_value('The selected initramfs contains the dracut live modules', release_name)
+        return True, ''
+
+    if has_live is None:
+        if shutil.which('lsinitrd'):
+            try:
+                result = subprocess.run(
+                    ['lsinitrd', initrd_file_path],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    universal_newlines=True,
+                    timeout=120,
+                )
+                if 'dmsquash' in result.stdout.lower():
+                    logger.log_value('The selected initramfs contains the dracut live modules (lsinitrd)', release_name)
+                    return True, ''
+            except Exception as exception:
+                logger.log_value('Warning. Unable to run lsinitrd on the selected initramfs', exception)
+        logger.log_value('Skip. Cannot determine the compression of the selected initramfs', initrd_file_path)
+        return True, ''
+
+    message = (
+        'Error. The selected chroot initramfs does not contain the dracut live modules '
+        '(dmsquash-live). The generated ISO would not boot. '
+        'Make sure the kernel package is installed, then run in the chroot terminal:'
+        f'{os.linesep}{_live_kernel_install_hint(release_name)}'
+        f'{os.linesep}{_live_dracut_install_hint()}'
+        f'{os.linesep}'
+        f'dracut --force --no-hostonly --add "dmsquash-live livenet" /boot/initramfs-{release_name}.img {release_name}'
+        f'{os.linesep}'
+        'Then click Refresh list on the Kernel tab and generate again.'
+    )
+    logger.log_value('Error. The selected initramfs is not a live initramfs', release_name)
+    return False, message
+
+
+def _rebuild_live_initramfs(initrd_file_name, version_name, release_name):
+    """
+    Rebuild the selected initramfs inside the chroot with the dracut live
+    modules. A regular installed-system initramfs can not parse root=live:...
+    and would make the generated ISO stop in dracut at boot.
+
+    Returns:
+    (is_error, message)
+    """
+
+    program = os.path.join(model.application.directory, 'commands', 'rebuild-live-initramfs')
+    command = [
+        'pkexec', program,
+        model.project.custom_root_directory,
+        version_name,
+        initrd_file_name,
+        release_name,
+    ]
+
+    logger.log_value('Rebuilding live initramfs for', release_name)
+    displayer.update_label(
+        'generate_page__copy_boot_files_message',
+        f'Rebuilding the live initramfs for kernel {release_name} ...',
+        False)
+
+    def progress_callback(percent):
+        displayer.update_progress_bar_percent('generate_page__copy_boot_files_progress_bar', percent)
+
+    try:
+        track_progress(command, progress_callback, working_directory=os.path.sep)
+    except InterruptException as exception:
+        logger.log_value('Propagate exception', exception)
+        raise exception
+    except Exception as exception:
+        message = (
+            'Error. Unable to rebuild the live initramfs inside the chroot.'
+            f'{os.linesep}The kernel release must match a directory under /lib/modules '
+            f'(expected: {release_name}).'
+            f'{os.linesep}Open the Terminal page and install the matching kernel and live dracut modules:'
+            f'{os.linesep}{_live_kernel_install_hint(release_name)}'
+            f'{os.linesep}{_live_dracut_install_hint()}'
+        )
+        logger.log_value('Error. Unable to rebuild the live initramfs', exception)
+        return True, message
+
+    # Reset the bar; the kernel/initrd copy below reuses it.
+    displayer.update_progress_bar_percent('generate_page__copy_boot_files_progress_bar', 0)
+    return False, ''
+
+
+def _copy_fedora_kernel_files(selected_index):
+    """
+    Apply the selected kernel to the Fedora family boot loader files
+    (see _identify_fedora_loader_targets()). The kernel may come from
+    the original ISO or from the chroot; both are selected on the
+    Kernel tab.
+
+    Arguments:
+    selected_index : int
+        The index of the selected kernel in the kernel list.
+
+    Returns:
+    is_error : bool
+        True if an error occurred, otherwise False.
+    """
+
+    list_store = model.builder.get_object('kernel_tab__list_store')
+    version_name = list_store[selected_index][0]
+    vmlinuz_file_name = list_store[selected_index][1]
+    initrd_file_name = list_store[selected_index][3]
+    source_directory = list_store[selected_index][5]
+    # Gtk.TreeModelRow is indexable but has no len(); check the model's
+    # column count instead of the row's length.
+    source = list_store[selected_index][8] if list_store.get_n_columns() > 8 else model.kernel_source
+    source = source or model.kernel_source
+    release_name = _get_kernel_release_name(vmlinuz_file_name, version_name)
+    user = getpass.getuser()
+
+    kernel_targets, initrd_targets = _identify_fedora_loader_targets()
+    if not kernel_targets and not initrd_targets:
+        # The layout does not expose replaceable loader files (for
+        # example, a unified kernel image). Keep the original files.
+        logger.log_value('Warning. The boot loader kernel files were not found on the custom disk', version_name)
+        message = f'Success. The boot files of this disk layout were not found; the original boot files are retained (kernel version {version_name} is not applied).'
+        displayer.update_label('generate_page__copy_boot_files_message', message, False)
+        displayer.update_status('generate_page__copy_boot_files', OK)
+        return False  # (No error)
+
+    if source == 'chroot':
+        # A chroot kernel needs a live initramfs, not the hostonly initramfs
+        # that dnf/dracut creates for an installed system.
+        is_error, message = _rebuild_live_initramfs(initrd_file_name, version_name, release_name)
+        if is_error:
+            displayer.update_label('generate_page__copy_boot_files_message', message, True)
+            displayer.update_status('generate_page__copy_boot_files', ERROR)
+            return True  # (Error)
+
+        initrd_source_path = os.path.join(source_directory, initrd_file_name)
+        is_valid, message = _validate_live_initramfs(initrd_source_path, version_name, release_name)
+        if not is_valid:
+            displayer.update_label('generate_page__copy_boot_files_message', message, True)
+            displayer.update_status('generate_page__copy_boot_files', ERROR)
+            return True  # (Error)
+
+    total_files = len(kernel_targets) + len(initrd_targets)
+    file_number = 0
+    logger.log_value('The kernel to apply to the boot loader files', version_name)
+    try:
+        for disk_path, target_file_path in kernel_targets:
+            logger.log_value('Replacing the boot loader kernel', disk_path)
+            _copy_kernel_file(os.path.join(source_directory, vmlinuz_file_name), target_file_path, user, file_number, total_files)
+            file_number += 1
+        for disk_path, target_file_path in initrd_targets:
+            logger.log_value('Replacing the boot loader initrd', disk_path)
+            _copy_kernel_file(os.path.join(source_directory, initrd_file_name), target_file_path, user, file_number, total_files)
+            file_number += 1
+    except InterruptException as exception:
+        message = 'Error. Unable to apply the selected kernel to the boot loader files.'
+        displayer.update_label('generate_page__copy_boot_files_message', message, True)
+        displayer.update_status('generate_page__copy_boot_files', ERROR)
+        logger.log_value('Propagate exception', exception)
+        raise exception
+    except Exception as exception:
+        message = 'Error. Unable to apply the selected kernel to the boot loader files.'
+        displayer.update_label('generate_page__copy_boot_files_message', message, True)
+        displayer.update_status('generate_page__copy_boot_files', ERROR)
+        logger.log_value('Do not propagate exception', exception)
+        return True  # (Error)
+
+    # Verify that every initrd file now on the disk can actually parse
+    # root=live:CDLABEL=... . This does not require lsinitrd on the host.
+    for disk_path, target_file_path in initrd_targets:
+        has_live = _initramfs_has_live_modules(target_file_path)
+        if has_live is False:
+            if source == 'chroot':
+                hint = (
+                    f'The kernel release must match /lib/modules ({release_name}).'
+                    f'{os.linesep}Open the Terminal page and run: '
+                    f'{_live_dracut_install_hint()}'
+                    f'{os.linesep}'
+                    f'dracut --force --no-hostonly --add "dmsquash-live livenet" /boot/initramfs-{release_name}.img {release_name}'
+                )
+            else:
+                hint = 'Select the original ISO kernel as the source on the Kernel tab.'
+            message = (
+                f'Error. The initrd written to {disk_path} does not contain the dracut dmsquash-live module. '
+                'The generated ISO would stop in dracut with "Don\'t know how to handle root=live:...".'
+                f'{os.linesep}{hint}'
+            )
+            logger.log_value('Error. The initrd on the disk is not a live initramfs', disk_path)
+            displayer.update_label('generate_page__copy_boot_files_message', message, True)
+            displayer.update_status('generate_page__copy_boot_files', ERROR)
+            return True  # (Error)
+
+    logger.log_value('Note', 'For a chroot kernel, Cubic regenerates and verifies the live initramfs with dmsquash-live before copying it to the disk.')
+    logger.log_value('Kernel release applied to /lib/modules lookup', release_name)
+    source_text = 'ISO' if source == 'iso' else 'chroot (live initramfs regenerated)'
+    message = f'Success. Applied the {source_text} kernel version {release_name} to the disk boot files.'
     displayer.update_label('generate_page__copy_boot_files_message', message, False)
     displayer.update_status('generate_page__copy_boot_files', OK)
     return False  # (No error)
@@ -1311,7 +1837,7 @@ def _update_disk_name():
     """
 
     # The README.diskdefines file is a Debian family concept. Fedora
-    # family disks (Fedora, Feidora, etc.) do not use it.
+    # family disks (Fedora, CentOS Stream, RHEL, etc.) do not use it.
     if model.project.distro_family == 'fedora':
         logger.log_label('Update the disk name')
         logger.log_value('Skip. Not applicable for the distribution family', model.project.distro_family)
@@ -1419,7 +1945,7 @@ def _update_disk_info():
     """
 
     # The .disk/info file is a Debian family concept (it is required by
-    # Casper). Fedora family disks (Fedora, Feidora, etc.) do not use
+    # Casper). Fedora family disks (Fedora, CentOS Stream, RHEL, etc.) do not use
     # it.
     if model.project.distro_family == 'fedora':
         logger.log_label('Update the disk information')
@@ -1439,12 +1965,12 @@ def _update_disk_info():
 def _auto_correct_live_root_label():
     """
     Automatically correct the custom volume id so that it matches the
-    live root device label referenced by the boot configurations
-    (Fedora family only).
+    live root device label referenced by the boot configurations.
 
-    Fedora family disks (Fedora, Feidora, etc.) locate the live root
-    device by the volume label (root=live:CDLABEL=... or
-    root=live:LABEL=..., handled by the dracut dmsquash-live module).
+    Disks that boot through a live root locate that device by its volume
+    label (root=live:CDLABEL=... or root=live:LABEL=..., handled by the
+    dracut dmsquash-live module). This includes Fedora family disks and
+    dracut-based Debian family disks.
     The label is part of the boot contract of the disk image: the
     references also exist inside the configuration embedded in the EFI
     system partition image (images/efiboot.img), which can not be
@@ -1469,10 +1995,9 @@ def _auto_correct_live_root_label():
 
     logger.log_label('Correct the live root device label')
 
-    # Only Fedora family disks locate the live root device by the volume
-    # label.
-    if model.project.distro_family != 'fedora':
-        logger.log_value('Skip. Not applicable for the distribution family', model.project.distro_family)
+    # Only disks that boot through a live root locate it by volume label.
+    if not _disk_uses_dracut_live_root():
+        logger.log_value('Skip. The boot configurations do not use a live root device')
         return
 
     # Scan the configurations of the custom disk for live root device
@@ -1609,7 +2134,7 @@ def _correct_selinux_boot_parameters():
     """
     Correct the SELinux boot parameters (Fedora family only).
 
-    Fedora family disks (Fedora, Feidora, etc.) run SELinux, which
+    Fedora family disks (Fedora, CentOS Stream, RHEL, etc.) run SELinux, which
     relies on the security labels ("security.selinux" extended
     attributes) of the files of the Linux file system. When the
     customized Linux file system is repacked on a host system that
@@ -2165,7 +2690,7 @@ def create_iso_image():
     # Implant the media check MD5 checksum (Fedora family).
     #
 
-    # Fedora family disks (Fedora, Feidora, etc.) boot from a "Test
+    # Fedora family disks (Fedora, CentOS Stream, RHEL, etc.) boot from a "Test
     # this media" boot entry by default (rd.live.check), which
     # validates the disk image using an embedded MD5 checksum
     # (implanted by implantisomd5 from the isomd5sum package). The

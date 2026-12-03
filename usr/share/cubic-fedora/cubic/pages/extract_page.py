@@ -1019,7 +1019,7 @@ def analyze_iso_layout(source_directory_path):
     model.layout.reset()
 
     # Detect the distribution family (Debian family or Fedora family),
-    # since the Fedora family (Feidora) uses a nested layout for the
+    # since the Fedora family uses a nested layout for the
     # root file system. (See the extract-root command for more
     # information.)
     model.project.distro_family = iso_utilities.detect_distro_family(source_directory_path)

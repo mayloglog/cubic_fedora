@@ -195,7 +195,7 @@ class BootTab(FilesTab):
 
         logger.log_value('Search and replace in source view', source_view.file_path)
 
-        # For Fedora family projects (Fedora, Feidora, etc.), when the
+        # For Fedora family projects (Fedora, CentOS Stream, RHEL, etc.), when the
         # boot directory was not identified during the analysis (the
         # kernel may be embedded in a unified kernel image, or stored in
         # an unrecognized location), the original boot files are
@@ -267,7 +267,7 @@ class BootTab(FilesTab):
                         # missing, add it. The "boot=" parameter is
                         # specific to the Casper module used by the
                         # Debian family; do not add it for the Fedora
-                        # family (Fedora, Feidora, etc.), which uses
+                        # family (Fedora, CentOS Stream, RHEL, etc.), which uses
                         # the dracut dmsquash-live module instead.
                         text = f' boot={squashfs_directory}'
                         text_iter_1, text_iter_2 = self.insert_text(source_buffer, text, line_number, text_iter_2.get_line_offset())
@@ -318,7 +318,7 @@ class BootTab(FilesTab):
                         # missing from this line, add it. The "boot="
                         # parameter is specific to the Casper module
                         # used by the Debian family; do not add it for
-                        # the Fedora family (Fedora, Feidora, etc.),
+                        # the Fedora family (Fedora, CentOS Stream, RHEL, etc.),
                         # which uses the dracut dmsquash-live module
                         # instead.
                         text = f' boot={squashfs_directory}'

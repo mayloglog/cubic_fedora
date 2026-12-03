@@ -1,10 +1,11 @@
 #!/bin/bash
 
 ########################################################################
-# rebuild-live-initramfs (Fedora edition)
+# rebuild-live-initramfs
 ########################################################################
 # Rebuild a live initramfs inside the custom root so that the generated ISO
-# can parse root=live:CDLABEL=... boot parameters.
+# can parse root=live:CDLABEL=... boot parameters. Used for Fedora family
+# disks and for dracut-based Debian family disks.
 
 set -u
 
@@ -54,6 +55,23 @@ else
     fi
 fi
 
+# The chroot may be Fedora (dnf) or Debian based (apt). Choose the right
+# package names for the user guidance printed in error messages.
+hint_release="${kernel_release:-${requested_release}}"
+if [[ -x "${root_directory}/usr/bin/dnf" || -x "${root_directory}/bin/dnf" ]]; then
+    package_manager='dnf'
+    kernel_package="kernel-core-${hint_release}"
+    dracut_packages='dracut dracut-live dracut-squash dracut-config-generic'
+elif [[ -x "${root_directory}/usr/bin/apt-get" ]]; then
+    package_manager='apt'
+    kernel_package="linux-image-${hint_release}"
+    dracut_packages='dracut dracut-live'
+else
+    package_manager='(the chroot package manager)'
+    kernel_package="<kernel package for ${hint_release}>"
+    dracut_packages='dracut with the dmsquash-live module'
+fi
+
 if [[ -z "${kernel_release}" ]]; then
     echo "Error. dracut cannot find /lib/modules/${requested_release} inside the chroot." >&2
     available=$(find "${modules_root}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort -V | tr '\n' ' ')
@@ -63,7 +81,7 @@ if [[ -z "${kernel_release}" ]]; then
         echo "No kernel releases are installed under /lib/modules." >&2
     fi
     echo "Open the Terminal page and install the matching kernel package, for example:" >&2
-    echo "  dnf install -y kernel-core-${requested_release}" >&2
+    echo "  ${package_manager} install -y ${kernel_package}" >&2
     exit 1
 fi
 
@@ -93,7 +111,7 @@ done
 
 if [[ -z "${dracut_in_root}" ]]; then
     echo "Error. dracut is not installed in the chroot." >&2
-    echo "Open the Terminal page and run: dnf install -y dracut dracut-live dracut-squash dracut-config-generic" >&2
+    echo "Open the Terminal page and run: ${package_manager} install -y ${dracut_packages}" >&2
     exit 1
 fi
 
@@ -108,7 +126,7 @@ done
 
 if [[ "${module_found}" -eq 0 ]]; then
     echo "Error. The dracut dmsquash-live module is not installed in the chroot." >&2
-    echo "Open the Terminal page and run: dnf install -y dracut dracut-live dracut-squash dracut-config-generic" >&2
+    echo "Open the Terminal page and run: ${package_manager} install -y ${dracut_packages}" >&2
     exit 1
 fi
 

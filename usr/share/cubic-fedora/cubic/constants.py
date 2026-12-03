@@ -179,7 +179,7 @@ LOG_FILE_NAME = 'cubic.%s.log'
 # The family is detected on the Extract page, and saved in the project
 # configuration file.
 DISTRO_FAMILY_DEBIAN = 'debian'  # Ubuntu, Debian, Linux Mint, Pop!_OS, etc.
-DISTRO_FAMILY_FEDORA = 'fedora'  # Fedora, Feidora, CentOS Stream, RHEL, etc.
+DISTRO_FAMILY_FEDORA = 'fedora'  # Fedora, CentOS Stream, RHEL, etc.
 
 ########################################################################
 # Status

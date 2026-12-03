@@ -381,11 +381,15 @@ def on_unmap__options_page__kernel_tab(*args):
     logger.log_value('Leave', 'Options page Kernel tab')
     # displayer.set_visible('kernel_tab__header_bar_box', False)
 
-    # Update the boot configurations if the selected kernel has changed.
-    if kernel_tab.selected_kernel_index != model.selected_kernel_index:
+    # Update the boot configurations if the selected kernel or its
+    # source (ISO / chroot) has changed.
+    if (kernel_tab.selected_kernel_index != model.selected_kernel_index or
+            kernel_tab.source != model.kernel_source):
 
         # Save the selected kernel in the model.
         model.selected_kernel_index = kernel_tab.selected_kernel_index
+        model.kernel_source = kernel_tab.source
+        model.selected_kernel_indices = dict(kernel_tab.selected_kernel_indices)
 
         # Update the boot configurations based on the selected kernel.
         GLib.idle_add(boot_tab.update_boot_configurations, model.options.boot_configurations)
@@ -442,8 +446,11 @@ def setup_kernel_tab():
         kernel_tab = KernelTab()
 
         grid = model.builder.get_object('options_page__kernel_tab__grid')
+        source_box = model.builder.get_object('kernel_tab__source_box')
         scrolled_window = model.builder.get_object('kernel_tab__scrolled_window')
-        grid.attach(scrolled_window, 0, 1, 1, 1)
+        if source_box:
+            grid.attach(source_box, 0, 1, 1, 1)
+        grid.attach(scrolled_window, 0, 2, 1, 1)
 
         # Add previously loaded widgets to the header bar.
         # header_bar = model.builder.get_object('header_bar')
@@ -454,8 +461,10 @@ def setup_kernel_tab():
     # Create the list of kernels.
     kernel_tab.create_linux_kernels_list()
 
-    # Save the selected kernel in the model.
+    # Save the selected kernel and its source in the model.
     model.selected_kernel_index = kernel_tab.selected_kernel_index
+    model.kernel_source = kernel_tab.source
+    model.selected_kernel_indices = dict(kernel_tab.selected_kernel_indices)
 
 
 def setup_preseed_tab():
@@ -557,7 +566,7 @@ def setup_boot_tab():
     if os.path.isdir(file_path):
         root_file_paths.append('isolinux')
 
-    # For Fedora family ISOs (Fedora, Feidora, etc.), the kernel and
+    # For Fedora family ISOs (Fedora, CentOS Stream, RHEL, etc.), the kernel and
     # initrd are located in the images directory, and the UEFI boot
     # configuration is located in the EFI/boot directory.
     if model.project.distro_family == 'fedora':

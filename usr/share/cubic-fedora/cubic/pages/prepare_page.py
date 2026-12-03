@@ -178,23 +178,39 @@ def enter(action, old_page=None):
     if action == 'next':
 
         # --------------------------------------------------------------
-        # Identify disk boot kernels.
+        # Identify disk boot kernels from both possible sources:
+        # the original ISO and the custom root (chroot /boot).
         # --------------------------------------------------------------
 
         displayer.update_status('prepare_page__boot_kernels', PROCESSING)
         time.sleep(SLEEP_0500_MS)
-        model.kernel_details_list = create_boot_kernel_details_list()
+        model.iso_kernel_details_list, model.chroot_kernel_details_list = create_kernel_details_lists_by_source()
+
+        # Prefer the ISO kernel as the default: its initramfs is the one
+        # shipped with the live image and is guaranteed to contain the
+        # dracut live modules. Users can switch to a chroot kernel on the
+        # Kernel tab of the Options page.
+        model.kernel_source = 'iso' if model.iso_kernel_details_list else 'chroot'
+        model.kernel_details_list = model.iso_kernel_details_list or model.chroot_kernel_details_list
+        model.selected_kernel_indices = {}
+        model.selected_kernel_index = 0
+
+        iso_count = len(model.iso_kernel_details_list or [])
+        chroot_count = len(model.chroot_kernel_details_list or [])
+        total_count = iso_count + chroot_count
         if model.kernel_details_list:
             displayer.update_status('prepare_page__boot_kernels', OK)
-            count = len(model.kernel_details_list)
-            logger.log_value('Number of valid disk boot kernels found', count)
-            number_text = constructor.number_as_text(count)
-            plural_text = constructor.get_plural('kernel', 'kernels', count)
-            add_message_to_boot_kernels_box(f'{os.linesep}Found {number_text} valid disk boot {plural_text}.')
+            logger.log_value('Number of valid boot kernels found', total_count)
+            logger.log_value('Number of valid ISO boot kernels found', iso_count)
+            logger.log_value('Number of valid chroot boot kernels found', chroot_count)
+            add_message_to_boot_kernels_box(
+                f'{os.linesep}Found {iso_count} ISO kernel(s) and {chroot_count} chroot kernel(s). '
+                f'The default source is {model.kernel_source}; change it on the Options page, Kernel tab.'
+            )
         else:
             displayer.update_status('prepare_page__boot_kernels', ERROR)
-            logger.log_value('Error. Number of valid disk boot kernels found', 0)
-            add_message_to_boot_kernels_box(f'{os.linesep}Error. No valid disk boot kernels were found.')
+            logger.log_value('Error. Number of valid boot kernels found', 0)
+            add_message_to_boot_kernels_box(f'{os.linesep}Error. No valid boot kernels were found.')
             add_message_to_boot_kernels_box(
                 'To correct this issue, click the Back button and install missing Linux kernel packages on the Terminal page, or select the original disk image on the Project page.'
             )
@@ -418,7 +434,9 @@ def add_message_to_boot_kernels_box(message):
 
 def create_boot_kernel_details_list():
     """
-    Get the list of linux kernels from the following directories:
+    Get the combined list of linux kernels from the following
+    directories (kept for compatibility with the original Cubic
+    behavior):
       1. custom-root/boot/vmlinuz-*; initrd.img-*
       2. source-disk/casper/vmlinuz.efi; initrd.lz
     """
@@ -428,6 +446,122 @@ def create_boot_kernel_details_list():
     kernel_details_list = create_kernel_details_list(directory_1, directory_2)
 
     return kernel_details_list
+
+
+def create_kernel_details_lists_by_source():
+    """
+    Build separate kernel lists for the two sources the user can select
+    on the Kernel tab:
+
+      • "iso": the boot files shipped on the original ISO.
+      • "chroot": the kernel and initramfs installed in custom-root/boot.
+
+    Fedora family ISOs do not always have an identifiable "casper"
+    directory; their loader files may be named "linux"/"initrd" and live
+    in /boot/x86_64/loader. In that case the directories referenced by
+    the ISO boot configurations are used instead.
+
+    Returns:
+    (iso_kernel_details_list, chroot_kernel_details_list)
+    """
+
+    logger.log_label('Create kernel details lists by source')
+
+    chroot_directory = os.path.join(model.project.custom_root_directory, 'boot')
+    chroot_directories = [chroot_directory] if os.path.isdir(chroot_directory) else []
+
+    iso_directories = []
+    if model.layout.casper_directory:
+        directory = os.path.join(model.project.iso_mount_point, model.layout.casper_directory)
+        if os.path.isdir(directory):
+            iso_directories.append(directory)
+    if model.project.distro_family == 'fedora':
+        for directory in find_fedora_iso_boot_directories():
+            if directory not in iso_directories:
+                iso_directories.append(directory)
+
+    iso_kernel_details_list = create_kernel_details_list(*iso_directories) if iso_directories else []
+    chroot_kernel_details_list = create_kernel_details_list(*chroot_directories) if chroot_directories else []
+
+    _annotate_kernel_source(iso_kernel_details_list, 'iso')
+    _annotate_kernel_source(chroot_kernel_details_list, 'chroot')
+
+    logger.log_value('The number of ISO kernels', len(iso_kernel_details_list))
+    logger.log_value('The number of chroot kernels', len(chroot_kernel_details_list))
+    return iso_kernel_details_list, chroot_kernel_details_list
+
+
+def _annotate_kernel_source(kernel_details_list, source):
+    """
+    Tag each kernel detail with its source and explain the source in
+    the note displayed on the Kernel tab.
+    """
+
+    if source == 'iso':
+        note = 'This kernel is provided by the original ISO (boot loader files).'
+    else:
+        note = 'This kernel is installed in the <span font_family="monospace">/boot</span> directory of the customized Linux file system (chroot).'
+    for kernel_details in kernel_details_list:
+        kernel_details['source'] = source
+        kernel_details['note'] = (note + ' ' + kernel_details['note']).strip()
+
+
+def find_fedora_iso_boot_directories():
+    """
+    Find directories on the original ISO that contain a kernel and an
+    initramfs. Boot configuration files (isolinux.cfg, grub.cfg, etc.)
+    are parsed first; a few well-known locations are used as fallbacks.
+
+    Returns:
+    A list of existing directories, without duplicates.
+    """
+
+    iso_mount_point = model.project.iso_mount_point
+    directories = []
+
+    for root_directory in ('boot', 'EFI', 'isolinux', 'images'):
+        directory_path = os.path.join(iso_mount_point, root_directory)
+        if not os.path.isdir(directory_path):
+            continue
+        for dir_path, dir_names, file_names in os.walk(directory_path):
+            for file_name in file_names:
+                if not file_name.endswith(('.cfg', '.conf')):
+                    continue
+                file_path = os.path.join(dir_path, file_name)
+                try:
+                    text = file_utilities.read_file(file_path, errors='ignore')
+                except Exception as exception:
+                    logger.log_value('Warning. Unable to read the ISO boot configuration', file_path)
+                    logger.log_value('The exception is', exception)
+                    continue
+                for match in re.finditer(r'(?im)^\s*(?:linux|linuxefi|kernel)\s+(?:\([^\s)]+\)\s*)?(/[^\s"$]+)', text):
+                    directories.append(os.path.dirname(match.group(1)))
+                for match in re.finditer(r'(?im)^\s*(?:initrd|initrdefi)\s+(?:\([^\s)]+\)\s*)?(/[^\s"$]+)', text):
+                    directories.append(os.path.dirname(match.group(1)))
+
+    for disk_path in ('/boot/x86_64/loader', '/images/pxeboot', '/isolinux', '/boot'):
+        directories.append(disk_path)
+
+    result = []
+    for disk_path in dict.fromkeys(directories):
+        directory = os.path.join(iso_mount_point, disk_path.lstrip('/\\'))
+        if os.path.isdir(directory) and directory not in result and _directory_has_kernel_pair(directory):
+            result.append(directory)
+    logger.log_value('The Fedora ISO boot directories are', result)
+    return result
+
+
+def _directory_has_kernel_pair(directory):
+    """
+    Check if a directory contains at least one kernel file and one
+    initramfs file (Fedora family naming conventions included).
+    """
+
+    kernel_patterns = ('vmlinuz*', 'vmlinuz0', 'linux', 'linuxefi', 'kernel')
+    initrd_patterns = ('initrd*', 'initramfs*')
+    has_kernel = any(glob.glob(os.path.join(directory, pattern)) for pattern in kernel_patterns)
+    has_initrd = any(glob.glob(os.path.join(directory, pattern)) for pattern in initrd_patterns)
+    return has_kernel and has_initrd
 
 
 def create_kernel_details_list(*directories):
@@ -491,6 +625,30 @@ def create_kernel_details_list(*directories):
     kernel_details_list = []
     _create_kernel_details_list(kernel_details_list, vmlinuz_details_list, initrd_details_list, directories_with_one_vmlinuz_and_initrd)
 
+    # Fedora ISO loader files are often named "linux"/"initrd" and do
+    # not carry a version in the file name. If version detection failed
+    # or produced different numbers for the two files, fall back to the
+    # only possible pair in this directory instead of dropping the
+    # kernel entirely.
+    if not kernel_details_list and len(vmlinuz_details_list) == 1 and len(initrd_details_list) == 1:
+        vmlinuz_details = vmlinuz_details_list[0]
+        initrd_details = initrd_details_list[0]
+        if vmlinuz_details['directory'] == initrd_details['directory']:
+            version_name = vmlinuz_details['version_name'] or initrd_details['version_name'] or '0.0.0-0'
+            kernel_details_list.append({
+                'version_integers': vmlinuz_details['version_integers'] or initrd_details['version_integers'] or (0, 0, 0, 0),
+                'version_name': version_name,
+                'vmlinuz_file_name': vmlinuz_details['file_name'],
+                'new_vmlinuz_file_name': vmlinuz_details['new_file_name'],
+                'initrd_file_name': initrd_details['file_name'],
+                'new_initrd_file_name': initrd_details['new_file_name'],
+                'directory': vmlinuz_details['directory'],
+                'note': '',
+                'source': None,
+                'is_selected': False,
+            })
+            logger.log_value('Paired the only kernel and initrd files in the directory', version_name)
+
     # Sort, select kernel, add notes, and remove the 1st column.
     if kernel_details_list:
         _update_kernel_details_list(kernel_details_list)
@@ -552,6 +710,7 @@ def _create_kernel_details_list(kernel_details_list, vmlinuz_details_list, initr
                             'new_initrd_file_name': new_initrd_file_name,
                             'directory': vmlinuz_directory,
                             'note': note,
+                            'source': None,
                             'is_selected': is_selected
                         }
                         kernel_details_list.append(kernel_details)
@@ -571,6 +730,7 @@ def _create_kernel_details_list(kernel_details_list, vmlinuz_details_list, initr
                             'new_initrd_file_name': new_initrd_file_name,
                             'directory': vmlinuz_directory,
                             'note': note,
+                            'source': None,
                             'is_selected': is_selected
                         }
                         kernel_details_list.append(kernel_details)
@@ -588,6 +748,7 @@ def _create_kernel_details_list(kernel_details_list, vmlinuz_details_list, initr
                             'new_initrd_file_name': new_initrd_file_name,
                             'directory': vmlinuz_directory,
                             'note': note,
+                            'source': None,
                             'is_selected': is_selected
                         }
                         kernel_details_list.append(kernel_details)
@@ -608,6 +769,7 @@ def _create_kernel_details_list(kernel_details_list, vmlinuz_details_list, initr
                             'new_initrd_file_name': new_initrd_file_name,
                             'directory': vmlinuz_directory,
                             'note': note,
+                            'source': None,
                             'is_selected': is_selected
                         }
                         kernel_details_list.append(kernel_details)
@@ -651,6 +813,7 @@ def _update_kernel_details_list(kernel_details_list):
     # current_kernel_release_name = get_current_kernel_release_name()
     current_kernel_version_name = get_current_kernel_version_name()
     original_iso_image_directory = os.path.join(model.project.iso_mount_point, model.layout.casper_directory)
+    iso_mount_point = os.path.realpath(model.project.iso_mount_point)
     for index, kernel_details in enumerate(kernel_details_list):
         note = ''
         version_name = kernel_details['version_name']
@@ -661,7 +824,9 @@ def _update_kernel_details_list(kernel_details_list):
         #     if note: note += ' '  # os.linesep
         #     note += 'This is the newest kernel version available to bootstrap the customized disk.'
         directory = kernel_details['directory']
-        if directory == original_iso_image_directory:
+        is_from_iso = (directory == original_iso_image_directory or
+                       os.path.realpath(directory).startswith(iso_mount_point + os.path.sep))
+        if is_from_iso:
             if note: note += ' '  # os.linesep
             note += 'This kernel is used to bootstrap the original disk.'
             if len(kernel_details_list) > 1:
@@ -734,15 +899,17 @@ def _update_kernel_details_list(kernel_details_list):
 
 
 def get_current_kernel_version_name():
+    """
+    Return the full release of the running kernel.
 
-    version_name = None
-    try:
-        version_information = (r'(\d+\.\d+\.\d+(?:-\d+)*)', platform.release())
-        version_name = version_information.group(1)
-    except AttributeError as exception:
-        pass
+    The kernel list keeps the full release name (for example
+    "6.8.0-31-generic" or "7.3.4-300.fc45.x86_64"), so the value used
+    for the "currently running kernel" note must be the full release
+    too. The previous implementation built a tuple instead of a regular
+    expression match and always returned None.
+    """
 
-    return version_name
+    return get_current_kernel_release_name()
 
 
 def get_current_kernel_release_name():
@@ -785,8 +952,21 @@ def update_vmlinuz_details_list(directory, details_list):
 
     # Replace simlinks with the actual file_path.
     directory = os.path.realpath(directory)
-    file_path_pattern = os.path.join(directory, 'vmlinuz*')
-    for file_path in glob.glob(file_path_pattern):
+
+    # Fedora family ISOs may name the kernel "linux", "linuxefi" or
+    # "kernel" instead of "vmlinuz" (for example,
+    # /boot/x86_64/loader/linux). Include those names so that both the
+    # ISO and the chroot kernels can be selected.
+    file_path_patterns = [os.path.join(directory, 'vmlinuz*')]
+    if model.project.distro_family == 'fedora':
+        file_path_patterns.extend([
+            os.path.join(directory, 'vmlinuz0'),
+            os.path.join(directory, 'linux'),
+            os.path.join(directory, 'linuxefi'),
+            os.path.join(directory, 'kernel'),
+        ])
+    for file_path_pattern in file_path_patterns:
+      for file_path in glob.glob(file_path_pattern):
         # Replace simlinks with the actual file_path.
         real_path = os.path.realpath(file_path)
         if not os.path.exists(real_path):
@@ -815,7 +995,7 @@ def update_vmlinuz_details_list(directory, details_list):
             # Replace simlinks with the actual file_path.
             real_path = os.path.realpath(file_path)
 
-        if os.path.exists(real_path):
+        if os.path.isfile(real_path):
             file_paths.append(real_path)
 
     file_paths = list(set(file_paths))
@@ -845,6 +1025,36 @@ def update_vmlinuz_details_list(directory, details_list):
         }
         details_list.append(details)
         time.sleep(SLEEP_0250_MS)
+
+
+def _extract_version_name_from_file_name(file_name):
+    """
+    Extract a kernel release from a kernel or initramfs file name.
+
+    Fedora file names carry the full release, for example
+    "vmlinuz-7.3.4-300.fc45.x86_64" and
+    "initramfs-7.3.4-300.fc45.x86_64.img".  The old expression only
+    allowed digits, dots and dashes, so it truncated those names to
+    "7.3.4-300".  dracut then looked for /lib/modules/7.3.4-300 and
+    failed with "Cannot find module directory".  Keep the alphanumeric
+    suffix (.fc45.x86_64) and strip known file-name extensions.
+    """
+
+    match = re.search(r'\d[\w.+-]*', str(file_name))
+    if not match:
+        return None
+
+    version_name = match.group(0).rstrip('._-+')
+    extensions = (
+        '.img', '.efi', '.lzma', '.lz4', '.lzo', '.zst',
+        '.gz', '.bz2', '.xz', '.lz',
+    )
+    for extension in extensions:
+        if version_name.lower().endswith(extension):
+            version_name = version_name[:-len(extension)]
+            break
+
+    return version_name or None
 
 
 def _parse_version_integers(version_name):
@@ -919,8 +1129,7 @@ def _get_vmlinuz_version_name_from_file_name(file_path):
 
     logger.log_value('Get vmlinuz version name from file name', file_path)
     file_name = os.path.basename(file_path)
-    version_name = re.search(r'\d[\d\.-]*\d', file_name)
-    version_name = version_name.group(0) if version_name else None
+    version_name = _extract_version_name_from_file_name(file_name)
     logger.log_value('▹ The version name is', version_name)
 
     return version_name
@@ -1030,8 +1239,12 @@ def update_initrd_details_list(directory, details_list):
     # so an additional pattern is required for Fedora family projects.
     file_path_patterns = [os.path.join(directory, 'initrd*')]
     if model.project.distro_family == 'fedora':
-        file_path_patterns.append(os.path.join(directory, 'initramfs-*'))
-        file_path_patterns.append(os.path.join(directory, 'initramfs.img'))
+        file_path_patterns.extend([
+            os.path.join(directory, 'initramfs-*'),
+            os.path.join(directory, 'initramfs.img'),
+            os.path.join(directory, 'initramfs'),
+            os.path.join(directory, 'initrdefi'),
+        ])
     for file_path_pattern in file_path_patterns:
       for file_path in glob.glob(file_path_pattern):
         # Replace simlinks with the actual file_path.
@@ -1062,7 +1275,7 @@ def update_initrd_details_list(directory, details_list):
             # Replace symbolic links with the actual file path.
             real_path = os.path.realpath(file_path)
 
-        if os.path.exists(real_path):
+        if os.path.isfile(real_path):
             file_paths.append(real_path)
 
     file_paths = list(set(file_paths))
@@ -1266,8 +1479,7 @@ def _get_initrd_version_name_from_file_name(file_path):
 
     logger.log_value('Get initrd version name from file name', file_path)
     file_name = os.path.basename(file_path)
-    version_name = re.search(r'\d[\d\.-]*\d', file_name)
-    version_name = version_name.group(0) if version_name else None
+    version_name = _extract_version_name_from_file_name(file_name)
     logger.log_value('▹ The version name is', version_name)
 
     return version_name

@@ -752,7 +752,7 @@ class Project(Configuration):
         model.
 
         The Debian family (Ubuntu, etc.) layout keys are always loaded.
-        For Fedora family (Feidora, etc.) projects, the additional
+        For Fedora family projects, the additional
         Fedora family layout keys are also loaded.
 
         This method should only be called by the _load_model_XXXX_
@@ -794,7 +794,7 @@ class Project(Configuration):
         model.layout.set_attribute_values('live_generic_manifest_file_name', self.get_list('Layout', 'live_generic_manifest_file_name', default=[]))
         model.layout.set_attribute_values('live_generic_size_file_name', self.get_list('Layout', 'live_generic_size_file_name', default=[]))
 
-        # Fedora family (Feidora, etc.) layout keys.
+        # Fedora family layout keys.
         if model.project.distro_family == 'fedora':
             model.layout.set_attribute_values('liveos_directory', self.get_list('Layout', 'liveos_directory', default=[]))
             model.layout.set_attribute_values('squashfs_image_file_name', self.get_list('Layout', 'squashfs_image_file_name', default=[]))
@@ -885,7 +885,7 @@ class Project(Configuration):
         Save the Layout section of the model to the configuration file.
 
         The Debian family (Ubuntu, etc.) layout keys are always saved.
-        For Fedora family (Feidora, etc.) projects, the additional
+        For Fedora family projects, the additional
         Fedora family layout keys are also saved.
 
         This method should only be called by the _save_model_XXXX_
@@ -927,7 +927,7 @@ class Project(Configuration):
         self.set('Layout', 'live_generic_manifest_file_name', model.layout.live_generic_manifest_file_name_as_list)
         self.set('Layout', 'live_generic_size_file_name', model.layout.live_generic_size_file_name_as_list)
 
-        # Fedora family (Feidora, etc.) layout keys.
+        # Fedora family layout keys.
         if model.project.distro_family == 'fedora':
             self.set('Layout', 'liveos_directory', model.layout.liveos_directory_as_list)
             self.set('Layout', 'squashfs_image_file_name', model.layout.squashfs_image_file_name_as_list)

@@ -1121,7 +1121,7 @@ def construct_custom_iso_volume_id_for_family(original_iso_volume_id, custom_iso
     Construct the custom ISO volume id, respecting the distribution
     family.
 
-    Fedora family disks (Fedora, Feidora, etc.) locate the live root
+    Fedora family disks (Fedora, CentOS Stream, RHEL, etc.) locate the live root
     device by the volume label (root=live:CDLABEL=... in the boot
     configurations, handled by the dracut dmsquash-live module). The
     default custom volume id is kept unchanged (the original volume
