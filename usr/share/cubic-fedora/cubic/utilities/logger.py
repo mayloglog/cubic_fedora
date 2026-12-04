@@ -59,7 +59,7 @@ verbose = False
 # is a terminal (tty), and all log messages are echoed to the console
 # (with a time stamp) as they are generated, in real time. This makes
 # it possible to troubleshoot long running operations, such as
-# extracting or repacking a large Feidora root file system image.
+# extracting or repacking a large Fedora root file system image.
 # When the application is launched from the desktop (using the
 # cubic-fedora.desktop launcher), stderr is not a terminal, and this
 # value is False, so the console output is disabled.

@@ -120,7 +120,7 @@ custom.iso_release_notes_url = None
 # 4. Standard Section - standard install squashfs files
 # 5. Live / Installer Section - install sources and live squashfs files
 # 6. Additional Section - additional directory or file paths
-# 7. Fedora Section - Fedora family (Feidora) live OS images
+# 7. Fedora Section - Fedora family live OS images
 
 layout = Attributes('layout')
 
@@ -277,7 +277,7 @@ layout.additional_exclude_path = '.disk/release_notes_url', False
 
 # 7. Fedora Section
 #
-# Fedora family (Feidora) live ISOs use a nested layout for the root
+# Fedora family live ISOs use a nested layout for the root
 # file system, which is different from the Debian family layout:
 #
 # • The squashfs image (LiveOS/squashfs.img) does NOT contain the root
@@ -376,7 +376,16 @@ selected_uris = None
 # ----------------------------------------------------------------------
 
 selected_kernel_index = None
-kernel_details_list = None  # List of kernel detail dictionaries
+kernel_details_list = None  # List of kernel detail dictionaries (active source)
+
+# Kernel source selection. The Kernel tab lets the user choose between
+# the kernel stored on the original ISO and the kernel installed in the
+# chroot (custom-root/boot). Each source keeps its own kernel list and
+# its own selected index, so switching sources does not lose the choice.
+kernel_source = 'iso'  # 'iso' or 'chroot'
+iso_kernel_details_list = None
+chroot_kernel_details_list = None
+selected_kernel_indices = {}  # {'iso': int, 'chroot': int}
 
 # ----------------------------------------------------------------------
 # Prepare page, Packages page

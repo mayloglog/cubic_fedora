@@ -17,8 +17,31 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
+      # Historical note: an early commit stored usr/bin/cubic-fedora as a
+      # git symlink (mode 120000) whose blob is the 12 KB launcher source
+      # itself. On Linux, git tries to create a real symlink with that blob
+      # as the target and fails with "File name too long". Disabling symlink
+      # checkout makes git write the blob as a regular file instead, so the
+      # workflow can build from the current tree without rewriting history.
+      - name: Disable symlink checkout for legacy tree entries
+        run: git config --global core.symlinks false
+
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Normalize launcher file
+        run: |
+          set -euo pipefail
+          if [ -L usr/bin/cubic-fedora ]; then
+            echo "usr/bin/cubic-fedora is a symlink; a regular file is required" >&2
+            exit 1
+          fi
+          chmod 0755 usr/bin/cubic-fedora
+          head -n 1 usr/bin/cubic-fedora | grep -q '^#!.*python3' || {
+            echo "usr/bin/cubic-fedora does not look like the Python launcher" >&2
+            exit 1
+          }
+          echo "Launcher looks good: $(wc -c < usr/bin/cubic-fedora) bytes"
 
       - name: Install build dependencies
         run: |
@@ -47,7 +70,7 @@ jobs:
           cp "$deb" artifacts/
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cubic-fedora-deb
           path: artifacts/*.deb
