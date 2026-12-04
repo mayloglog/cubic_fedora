@@ -1,0 +1,55 @@
+name: Build Debian package
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            debhelper \
+            dh-python \
+            dpkg-dev \
+            fakeroot
+
+      - name: Build binary package
+        # -d skips the build-dependency check: this package only installs
+        # files (Architecture: all), so the runtime dependencies listed in
+        # debian/control are not needed to build it.
+        run: dpkg-buildpackage -b -us -uc -d
+
+      - name: Verify and collect the package
+        run: |
+          set -euo pipefail
+          deb=$(find .. -maxdepth 1 -name 'cubic-fedora_*.deb' -print -quit)
+          test -n "$deb" || { echo "No .deb was produced" >&2; exit 1; }
+          echo "Built: $deb"
+          dpkg-deb --info "$deb"
+          mkdir -p artifacts
+          cp "$deb" artifacts/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cubic-fedora-deb
+          path: artifacts/*.deb
+          if-no-files-found: error
+          retention-days: 90
