@@ -183,6 +183,15 @@ jobs:
               -e "s/@RELEASE@/${RELEASE}/g" \
               -e "s|@SOURCE@|$tarball|g" \
               packaging/PKGBUILD.in > "$builddir/PKGBUILD"
+
+          # makepkg validates depends/makedepends even without -s. Install
+          # the declared packages from the PKGBUILD itself so the check is
+          # real and the dependency list stays in one place.
+          (
+            source "$builddir/PKGBUILD"
+            pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}"
+          )
+
           chown -R builder:builder "$builddir"
           runuser -u builder -- bash -c "cd '$builddir' && makepkg --noconfirm"
           pkg=$(find "$builddir" -maxdepth 1 -type f -name 'cubic-fedora-*.pkg.tar.*' -print -quit)
