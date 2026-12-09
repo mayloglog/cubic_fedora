@@ -1,0 +1,36 @@
+pkgname=cubic-fedora
+pkgver=@VERSION@
+pkgrel=@RELEASE@
+pkgdesc='Wizard to create customized Fedora / Ubuntu Live ISOs (Cubic fork)'
+arch=('any')
+url='https://github.com/mayloglog/cubic_fedora'
+license=('GPL3')
+depends=('python' 'python-gobject' 'gtk3' 'gtksourceview4' 'vte3'
+         'polkit' 'rsync' 'squashfs-tools' 'libisoburn' 'systemd' 'rpm')
+makedepends=()
+optdepends=('isomd5sum: Fedora media-check support')
+# CI substitutes the source entry below with the locally generated source
+# tarball; for a manual build you can point it at a tarball or a git+ URL.
+source=("@SOURCE@")
+sha256sums=('SKIP')
+
+package() {
+  cd "$srcdir/cubic-fedora-$pkgver"
+
+  install -d -m 755 "$pkgdir/usr/share/$pkgname"
+  cp -a usr/share/$pkgname/. "$pkgdir/usr/share/$pkgname/"
+  install -d -m 755 "$pkgdir/usr/bin"
+  ln -sf /usr/share/$pkgname/cubic_wizard.py "$pkgdir/usr/bin/$pkgname"
+  install -d -m 755 "$pkgdir/usr/share/applications"
+  install -m 644 usr/share/applications/$pkgname.desktop "$pkgdir/usr/share/applications/"
+  install -d -m 755 "$pkgdir/usr/share/polkit-1/actions"
+  install -m 644 usr/share/polkit-1/actions/$pkgname.policy "$pkgdir/usr/share/polkit-1/actions/"
+  install -d -m 755 "$pkgdir/usr/share/bash-completion/completions"
+  install -m 644 usr/share/bash-completion/completions/$pkgname "$pkgdir/usr/share/bash-completion/completions/"
+  cp -a usr/share/icons "$pkgdir/usr/share/"
+  install -d -m 755 "$pkgdir/usr/share/man/man1"
+  install -m 644 usr/share/man/man1/$pkgname.1 "$pkgdir/usr/share/man/man1/"
+
+  install -D -m 644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -D -m 644 debian/copyright "$pkgdir/usr/share/doc/$pkgname/copyright"
+}

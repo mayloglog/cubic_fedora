@@ -1,5 +1,7 @@
-name: Build Debian package
+name: Build Linux packages
 
+# Historical filename: this workflow started as a .deb-only build. It now
+# builds packages for all three mainstream Linux families.
 on:
   push:
     branches:
@@ -14,9 +16,44 @@ permissions:
 
 jobs:
   build:
+    name: Build ${{ matrix.package }} package
     runs-on: ubuntu-24.04
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: deb
+            container: ubuntu:24.04
+          - package: rpm
+            container: fedora:42
+          - package: arch
+            container: archlinux:base-devel
 
     steps:
+      # git is needed by actions/checkout, but the container images do not
+      # all ship it, so install it before the checkout runs.
+      - name: Install checkout prerequisites
+        run: |
+          set -euo pipefail
+          case '${{ matrix.package }}' in
+            deb)
+              apt-get update
+              apt-get install -y --no-install-recommends git ca-certificates
+              ;;
+            rpm)
+              dnf -y install git
+              ;;
+            arch)
+              pacman-key --init >/dev/null 2>&1 || true
+              pacman-key --populate archlinux >/dev/null 2>&1 || true
+              pacman -Syu --noconfirm --needed git
+              ;;
+          esac
+
       # Historical note: an early commit stored usr/bin/cubic-fedora as a
       # git symlink (mode 120000) whose blob is the 12 KB launcher source
       # itself. On Linux, git tries to create a real symlink with that blob
@@ -43,23 +80,39 @@ jobs:
           }
           echo "Launcher looks good: $(wc -c < usr/bin/cubic-fedora) bytes"
 
-      - name: Install build dependencies
+      - name: Determine package version
+        id: version
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            debhelper \
-            dh-python \
-            dpkg-dev \
-            fakeroot
+          set -euo pipefail
+          header=$(sed -n '1p' debian/changelog)
+          upstream=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora (\([^-]*\)-[^)]*).*/\1/p')
+          suffix=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora ([^-]*-\([^)]*\)).*/\1/p')
+          test -n "$upstream" || { echo "Cannot parse version from debian/changelog" >&2; exit 1; }
+          release=$(printf '%s' "$suffix" | tr -cd '0-9')
+          test -n "$release" || release=1
+          echo "version=$upstream" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Building version $upstream release $release"
 
-      - name: Build binary package
+      # ------------------------------------------------------------------
+      # Debian / Ubuntu: dpkg-buildpackage on the Ubuntu 24.04 container.
+      # ------------------------------------------------------------------
+      - name: Install Debian build dependencies
+        if: matrix.package == 'deb'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential debhelper dh-python dpkg-dev fakeroot
+
+      - name: Build binary .deb package
+        if: matrix.package == 'deb'
         # -d skips the build-dependency check: this package only installs
         # files (Architecture: all), so the runtime dependencies listed in
         # debian/control are not needed to build it.
         run: dpkg-buildpackage -b -us -uc -d
 
-      - name: Verify and collect the package
+      - name: Verify and collect the .deb
+        if: matrix.package == 'deb'
         run: |
           set -euo pipefail
           deb=$(find .. -maxdepth 1 -name 'cubic-fedora_*.deb' -print -quit)
@@ -69,10 +122,80 @@ jobs:
           mkdir -p artifacts
           cp "$deb" artifacts/
 
+      # ------------------------------------------------------------------
+      # Fedora / RHEL / openSUSE: rpmbuild on the Fedora container.
+      # ------------------------------------------------------------------
+      - name: Install RPM build dependencies
+        if: matrix.package == 'rpm'
+        run: dnf -y install rpm-build rpmdevtools tar
+
+      - name: Build binary .rpm package
+        if: matrix.package == 'rpm'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          set -euo pipefail
+          top="$PWD/rpmbuild"
+          mkdir -p "$top/SOURCES" "$top/SPECS"
+          tarball="cubic-fedora-${VERSION}.tar.gz"
+          tar -czf "$top/SOURCES/$tarball" \
+            --transform "s,^,cubic-fedora-${VERSION}/," \
+            usr README.md debian/copyright
+          sed -e "s/@VERSION@/${VERSION}/g" \
+              -e "s/@RELEASE@/${RELEASE}/g" \
+              packaging/cubic-fedora.spec.in > "$top/SPECS/cubic-fedora.spec"
+          rpmbuild --define "_topdir $top" -bb "$top/SPECS/cubic-fedora.spec"
+          rpm=$(find "$top/RPMS" -type f -name 'cubic-fedora-*.rpm' -print -quit)
+          test -n "$rpm" || { echo "No RPM was produced" >&2; exit 1; }
+          echo "Built: $rpm"
+          rpm -qpl "$rpm"
+          mkdir -p artifacts
+          cp "$rpm" artifacts/
+
+      # ------------------------------------------------------------------
+      # Arch / Manjaro / EndeavourOS: makepkg on the Arch container.
+      # makepkg refuses to run as root, so build as an unprivileged user.
+      # ------------------------------------------------------------------
+      - name: Install Arch build dependencies
+        if: matrix.package == 'arch'
+        run: |
+          set -euo pipefail
+          pacman-key --init >/dev/null 2>&1 || true
+          pacman-key --populate archlinux >/dev/null 2>&1 || true
+          pacman -Syu --noconfirm --needed git
+
+      - name: Build Arch package
+        if: matrix.package == 'arch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          set -euo pipefail
+          id builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
+          builddir=/home/builder/build
+          install -d -o builder -g builder "$builddir"
+          tarball="cubic-fedora-${VERSION}.tar.gz"
+          tar -czf "$builddir/$tarball" \
+            --transform "s,^,cubic-fedora-${VERSION}/," \
+            usr README.md debian/copyright
+          sed -e "s/@VERSION@/${VERSION}/g" \
+              -e "s/@RELEASE@/${RELEASE}/g" \
+              -e "s|@SOURCE@|$tarball|g" \
+              packaging/PKGBUILD.in > "$builddir/PKGBUILD"
+          chown -R builder:builder "$builddir"
+          runuser -u builder -- bash -c "cd '$builddir' && makepkg --noconfirm"
+          pkg=$(find "$builddir" -maxdepth 1 -type f -name 'cubic-fedora-*.pkg.tar.*' -print -quit)
+          test -n "$pkg" || { echo "No Arch package was produced" >&2; exit 1; }
+          echo "Built: $pkg"
+          bsdtar -tf "$pkg" >/dev/null
+          mkdir -p artifacts
+          cp "$pkg" artifacts/
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: cubic-fedora-deb
-          path: artifacts/*.deb
+          name: cubic-fedora-${{ matrix.package }}
+          path: artifacts/*
           if-no-files-found: error
           retention-days: 90
