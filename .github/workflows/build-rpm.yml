@@ -1,0 +1,101 @@
+name: Build RPM package
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: fedora:42
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # git is needed by actions/checkout, but the Fedora image does not
+      # ship it, so install it before the checkout runs.
+      - name: Install checkout prerequisites
+        run: dnf -y install git
+
+      # Historical note: an early commit stored usr/bin/cubic-fedora as a
+      # git symlink (mode 120000) whose blob is the 12 KB launcher source
+      # itself. On Linux, git tries to create a real symlink with that blob
+      # as the target and fails with "File name too long". Disabling symlink
+      # checkout makes git write the blob as a regular file instead, so the
+      # workflow can build from the current tree without rewriting history.
+      - name: Disable symlink checkout for legacy tree entries
+        run: git config --global core.symlinks false
+
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Normalize launcher file
+        run: |
+          set -euo pipefail
+          if [ -L usr/bin/cubic-fedora ]; then
+            echo "usr/bin/cubic-fedora is a symlink; a regular file is required" >&2
+            exit 1
+          fi
+          chmod 0755 usr/bin/cubic-fedora
+          head -n 1 usr/bin/cubic-fedora | grep -q '^#!.*python3' || {
+            echo "usr/bin/cubic-fedora does not look like the Python launcher" >&2
+            exit 1
+          }
+          echo "Launcher looks good: $(wc -c < usr/bin/cubic-fedora) bytes"
+
+      - name: Determine package version
+        id: version
+        run: |
+          set -euo pipefail
+          header=$(sed -n '1p' debian/changelog)
+          upstream=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora (\([^-]*\)-[^)]*).*/\1/p')
+          suffix=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora ([^-]*-\([^)]*\)).*/\1/p')
+          test -n "$upstream" || { echo "Cannot parse version from debian/changelog" >&2; exit 1; }
+          release=$(printf '%s' "$suffix" | tr -cd '0-9')
+          test -n "$release" || release=1
+          echo "version=$upstream" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Building version $upstream release $release"
+
+      - name: Install RPM build dependencies
+        run: dnf -y install rpm-build rpmdevtools tar
+
+      - name: Build binary .rpm package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          set -euo pipefail
+          top="$PWD/rpmbuild"
+          mkdir -p "$top/SOURCES" "$top/SPECS"
+          tarball="cubic-fedora-${VERSION}.tar.gz"
+          tar -czf "$top/SOURCES/$tarball" \
+            --transform "s,^,cubic-fedora-${VERSION}/," \
+            usr README.md debian/copyright
+          sed -e "s/@VERSION@/${VERSION}/g" \
+              -e "s/@RELEASE@/${RELEASE}/g" \
+              packaging/cubic-fedora.spec.in > "$top/SPECS/cubic-fedora.spec"
+          rpmbuild --define "_topdir $top" -bb "$top/SPECS/cubic-fedora.spec"
+          rpm=$(find "$top/RPMS" -type f -name 'cubic-fedora-*.rpm' -print -quit)
+          test -n "$rpm" || { echo "No RPM was produced" >&2; exit 1; }
+          echo "Built: $rpm"
+          rpm -qpl "$rpm"
+          mkdir -p artifacts
+          cp "$rpm" artifacts/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cubic-fedora-rpm
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 1

@@ -265,7 +265,7 @@ This kernel is used to bootstrap the original disk. = 此内核用于引导原�
 # ---- 常见状态消息 ----
 Error. Unable to identify information about this disk. = 错误。无法识别此磁盘的信息。
 Error. The rpm package is required to read the package database of this Fedora family disk. Please install it (sudo apt install rpm) and try again. = 错误。需要 rpm 软件包才能读取此 Fedora 系磁盘的软件包数据库。请先安装（sudo apt install rpm）后重试。
-Warning. No readable rpm database was found in this Fedora family disk. Checked the default location and /usr/lib/sysimage/rpm, /var/lib/rpm, /usr/share/rpm under the custom root. The package removal list will be empty; you can still customize and generate the disk. = 警告。未能在此 Fedora 系磁盘中找到可读取的 rpm 数据库。已检查默认位置以及自定义根目录下的 /usr/lib/sysimage/rpm、/var/lib/rpm、/usr/share/rpm。软件包移除列表将为空；你仍可继续定制并生成磁盘。
+Warning. No readable rpm database was found in this Fedora family disk. Checked the default location and /usr/lib/sysimage/rpm, /lib/sysimage/rpm, /var/lib/rpm, /usr/share/rpm under the custom root. The package removal list will be empty; you can still customize and generate the disk. = 警告。未能在此 Fedora 系磁盘中找到可读取的 rpm 数据库。已检查默认位置以及自定义根目录下的 /usr/lib/sysimage/rpm、/lib/sysimage/rpm、/var/lib/rpm、/usr/share/rpm。软件包移除列表将为空；你仍可继续定制并生成磁盘。
 
 # ---- 内核来源选择 ----
 Kernel source: = 内核来源：

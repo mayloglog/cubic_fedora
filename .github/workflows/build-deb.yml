@@ -1,0 +1,96 @@
+name: Build Debian package
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # git is needed by actions/checkout, but the container image does
+      # not ship it, so install it before the checkout runs.
+      - name: Install checkout prerequisites
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      # Historical note: an early commit stored usr/bin/cubic-fedora as a
+      # git symlink (mode 120000) whose blob is the 12 KB launcher source
+      # itself. On Linux, git tries to create a real symlink with that blob
+      # as the target and fails with "File name too long". Disabling symlink
+      # checkout makes git write the blob as a regular file instead, so the
+      # workflow can build from the current tree without rewriting history.
+      - name: Disable symlink checkout for legacy tree entries
+        run: git config --global core.symlinks false
+
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Normalize launcher file
+        run: |
+          set -euo pipefail
+          if [ -L usr/bin/cubic-fedora ]; then
+            echo "usr/bin/cubic-fedora is a symlink; a regular file is required" >&2
+            exit 1
+          fi
+          chmod 0755 usr/bin/cubic-fedora
+          head -n 1 usr/bin/cubic-fedora | grep -q '^#!.*python3' || {
+            echo "usr/bin/cubic-fedora does not look like the Python launcher" >&2
+            exit 1
+          }
+          echo "Launcher looks good: $(wc -c < usr/bin/cubic-fedora) bytes"
+
+      - name: Determine package version
+        id: version
+        run: |
+          set -euo pipefail
+          header=$(sed -n '1p' debian/changelog)
+          upstream=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora (\([^-]*\)-[^)]*).*/\1/p')
+          test -n "$upstream" || { echo "Cannot parse version from debian/changelog" >&2; exit 1; }
+          echo "version=$upstream" >> "$GITHUB_OUTPUT"
+          echo "Building version $upstream"
+
+      - name: Install Debian build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential debhelper dh-python dpkg-dev fakeroot
+
+      - name: Build binary .deb package
+        # -d skips the build-dependency check: this package only installs
+        # files (Architecture: all), so the runtime dependencies listed in
+        # debian/control are not needed to build it.
+        run: dpkg-buildpackage -b -us -uc -d
+
+      - name: Verify and collect the .deb
+        run: |
+          set -euo pipefail
+          deb=$(find .. -maxdepth 1 -name 'cubic-fedora_*.deb' -print -quit)
+          test -n "$deb" || { echo "No .deb was produced" >&2; exit 1; }
+          echo "Built: $deb"
+          dpkg-deb --info "$deb"
+          mkdir -p artifacts
+          cp "$deb" artifacts/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cubic-fedora-deb
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 1

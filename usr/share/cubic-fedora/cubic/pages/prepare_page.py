@@ -226,20 +226,27 @@ def enter(action, old_page=None):
         displayer.update_status('prepare_page__installed_packages', PROCESSING)
         time.sleep(SLEEP_0500_MS)
         model.package_details_list = create_package_details_list(model.project.custom_root_directory)
-        if not model.package_details_list and package_query_message:
-            # Display the specific error or warning for the package query.
-            displayer.update_label('prepare_page__installed_packages_message', package_query_message, True)
-            if package_query_is_fatal:
+        if not model.package_details_list:
+            if package_query_message:
+                # Display the specific error or warning for the package query.
+                displayer.update_label('prepare_page__installed_packages_message', package_query_message, True)
+                if package_query_is_fatal:
+                    displayer.update_status('prepare_page__installed_packages', ERROR)
+                    logger.log_value('Do not propagate exception', package_query_message)
+                    time.sleep(SLEEP_0500_MS)
+                    return  # Stay on this page.
+                # A Fedora family disk with no readable rpm database can still
+                # be customized and generated; only the package removal list
+                # is unavailable, so continue with an empty details list.
+                displayer.update_status('prepare_page__installed_packages', OPTIONAL)
+                logger.log_value('Warning', package_query_message)
+            else:
+                logger.log_value('Error. Number of installed packages found', 0)
+                message = 'Error. No installed packages found.'
+                displayer.update_label('prepare_page__installed_packages_message', message, True)
                 displayer.update_status('prepare_page__installed_packages', ERROR)
-                logger.log_value('Do not propagate exception', package_query_message)
-                time.sleep(SLEEP_0500_MS)
                 return  # Stay on this page.
-            # A Fedora family disk with no readable rpm database can still be
-            # customized and generated; only the package removal list is
-            # unavailable, so continue with an empty package details list.
-            displayer.update_status('prepare_page__installed_packages', OPTIONAL)
-            logger.log_value('Warning', package_query_message)
-        if model.package_details_list:
+        else:
             count = len(model.package_details_list)
             logger.log_value('Number of installed packages found', count)
             number_text = constructor.number_as_text(count)
@@ -247,12 +254,6 @@ def enter(action, old_page=None):
             message = f'Found {number_text} installed {plural_text}.'
             displayer.update_label('prepare_page__installed_packages_message', message, False)
             displayer.update_status('prepare_page__installed_packages', OK)
-        else:
-            logger.log_value('Error. Number of installed packages found', 0)
-            message = 'Error. No installed packages found.'
-            displayer.update_label('prepare_page__installed_packages_message', message, True)
-            displayer.update_status('prepare_page__installed_packages', ERROR)
-            return  # Stay on this page.
         time.sleep(SLEEP_0500_MS)
 
         # --------------------------------------------------------------
@@ -1695,9 +1696,10 @@ def _create_rpm_package_details_list(root_directory):
     create_package_details_list() for the package details format).
 
     Fedora 36+ moved the rpm database from /var/lib/rpm to
-    /usr/lib/sysimage/rpm (with /var/lib/rpm as a symlink), and rpm-ostree
-    systems use /usr/share/rpm. rpm --root does not reliably resolve a
-    relocated database, so try every known location explicitly.
+    /usr/lib/sysimage/rpm (with /var/lib/rpm as a symlink). On usrmerge
+    layouts the same database may appear as /lib/sysimage/rpm, and
+    rpm-ostree systems use /usr/share/rpm. rpm --root does not reliably
+    resolve a relocated database, so try every known location explicitly.
     """
 
     global package_query_message
@@ -1717,19 +1719,37 @@ def _create_rpm_package_details_list(root_directory):
 
     # The "%{NAME}" and "%{VERSION}" query formats are separated by a tab
     # character, to match the Debian family package details format.
-    query_format = '%%{NAME}\\t%%{VERSION}\\n'
+    # This string is passed as an argument to a %-formatted command below,
+    # so use single percent signs here (rpm itself needs "%{NAME}").
+    query_format = '%{NAME}\\t%{VERSION}\\n'
 
     # Different rpm versions interpret --dbpath either relative to --root,
     # as an absolute path inside the target root, or as a host path. Try
     # all three forms so the query works on old and new Fedora layouts.
     db_paths = [(None, 'default rpm database')]
-    for relative_path in ('usr/lib/sysimage/rpm', 'var/lib/rpm', 'usr/share/rpm'):
+    for relative_path in ('usr/lib/sysimage/rpm', 'lib/sysimage/rpm', 'var/lib/rpm', 'usr/share/rpm'):
         db_paths.append((relative_path, relative_path))
         db_paths.append(('/' + relative_path, '/' + relative_path))
         host_path = os.path.join(root_directory, relative_path)
         db_paths.append((host_path, host_path))
 
-    first_rpm_error = None
+    # Show what actually exists under the custom root. This makes it
+    # possible to tell a genuinely missing rpm database from one that rpm
+    # cannot open (wrong backend, unsupported format, and so on).
+    for relative_path in ('usr/lib/sysimage/rpm', 'lib/sysimage/rpm', 'var/lib/rpm', 'usr/share/rpm'):
+        db_dir = os.path.join(root_directory, relative_path)
+        if os.path.islink(db_dir):
+            logger.log_value('RPM database symlink %s' % relative_path, os.readlink(db_dir))
+        if os.path.isdir(db_dir):
+            try:
+                entries = sorted(os.listdir(db_dir))
+            except OSError as exception:
+                entries = ['<cannot list: %s>' % exception]
+            logger.log_value('RPM database directory %s' % relative_path, ', '.join(entries[:12]))
+        else:
+            logger.log_value('RPM database directory %s' % relative_path, 'missing')
+
+    rpm_errors = []
     for db_path, location in db_paths:
         if db_path is None:
             command = 'rpm --root="%s" -qa --qf "%s"' % (root_directory, query_format)
@@ -1737,10 +1757,10 @@ def _create_rpm_package_details_list(root_directory):
             command = 'rpm --root="%s" --dbpath="%s" -qa --qf "%s"' % (
                 root_directory, db_path, query_format)
         result, exit_status, signal_status = execute_synchronous(command)
-        if not first_rpm_error and result:
+        if result:
             for line in result.splitlines():
-                if line and '\t' not in line:
-                    first_rpm_error = line
+                if line and '\t' not in line and line not in rpm_errors:
+                    rpm_errors.append(line)
                     break
         package_details_list = _parse_rpm_query_result(result, log_skipped=False)
         if package_details_list:
@@ -1748,8 +1768,8 @@ def _create_rpm_package_details_list(root_directory):
             return package_details_list
 
     logger.log_value('RPM database queries attempted', len(db_paths))
-    if first_rpm_error:
-        logger.log_value('rpm query error', first_rpm_error)
+    for error in rpm_errors:
+        logger.log_value('rpm query error', error)
 
     # No readable database in this disk. This is not fatal: the disk can
     # still be customized and generated; only the package removal list is
@@ -1757,10 +1777,10 @@ def _create_rpm_package_details_list(root_directory):
     package_query_is_fatal = False
     package_query_message = (
         'Warning. No readable rpm database was found in this Fedora family disk. '
-        'Checked the default location and /usr/lib/sysimage/rpm, /var/lib/rpm, '
-        '/usr/share/rpm under the custom root. The package removal list will '
-        'be empty; you can still customize and generate the disk.')
-    logger.log_value('Warning', package_query_message)
+        'Checked the default location and /usr/lib/sysimage/rpm, '
+        '/lib/sysimage/rpm, /var/lib/rpm, /usr/share/rpm under the custom '
+        'root. The package removal list will be empty; you can still '
+        'customize and generate the disk.')
     return []
 
 

@@ -1,0 +1,115 @@
+name: Build Arch package
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # git is needed by actions/checkout, but the Arch image does not
+      # ship it, so install it before the checkout runs.
+      - name: Install checkout prerequisites
+        run: |
+          set -euo pipefail
+          pacman-key --init >/dev/null 2>&1 || true
+          pacman-key --populate archlinux >/dev/null 2>&1 || true
+          pacman -Syu --noconfirm --needed git
+
+      # Historical note: an early commit stored usr/bin/cubic-fedora as a
+      # git symlink (mode 120000) whose blob is the 12 KB launcher source
+      # itself. On Linux, git tries to create a real symlink with that blob
+      # as the target and fails with "File name too long". Disabling symlink
+      # checkout makes git write the blob as a regular file instead, so the
+      # workflow can build from the current tree without rewriting history.
+      - name: Disable symlink checkout for legacy tree entries
+        run: git config --global core.symlinks false
+
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Normalize launcher file
+        run: |
+          set -euo pipefail
+          if [ -L usr/bin/cubic-fedora ]; then
+            echo "usr/bin/cubic-fedora is a symlink; a regular file is required" >&2
+            exit 1
+          fi
+          chmod 0755 usr/bin/cubic-fedora
+          head -n 1 usr/bin/cubic-fedora | grep -q '^#!.*python3' || {
+            echo "usr/bin/cubic-fedora does not look like the Python launcher" >&2
+            exit 1
+          }
+          echo "Launcher looks good: $(wc -c < usr/bin/cubic-fedora) bytes"
+
+      - name: Determine package version
+        id: version
+        run: |
+          set -euo pipefail
+          header=$(sed -n '1p' debian/changelog)
+          upstream=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora (\([^-]*\)-[^)]*).*/\1/p')
+          suffix=$(printf '%s\n' "$header" | sed -n 's/^cubic-fedora ([^-]*-\([^)]*\)).*/\1/p')
+          test -n "$upstream" || { echo "Cannot parse version from debian/changelog" >&2; exit 1; }
+          release=$(printf '%s' "$suffix" | tr -cd '0-9')
+          test -n "$release" || release=1
+          echo "version=$upstream" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "Building version $upstream release $release"
+
+      # makepkg refuses to run as root, so build as an unprivileged user.
+      - name: Build Arch package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          set -euo pipefail
+          id builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
+          builddir=/home/builder/build
+          install -d -o builder -g builder "$builddir"
+          tarball="cubic-fedora-${VERSION}.tar.gz"
+          tar -czf "$builddir/$tarball" \
+            --transform "s,^,cubic-fedora-${VERSION}/," \
+            usr README.md debian/copyright
+          sed -e "s/@VERSION@/${VERSION}/g" \
+              -e "s/@RELEASE@/${RELEASE}/g" \
+              -e "s|@SOURCE@|$tarball|g" \
+              packaging/PKGBUILD.in > "$builddir/PKGBUILD"
+
+          # makepkg validates depends/makedepends even without -s. Install
+          # the declared packages from the PKGBUILD itself so the check is
+          # real and the dependency list stays in one place.
+          (
+            source "$builddir/PKGBUILD"
+            pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}"
+          )
+
+          chown -R builder:builder "$builddir"
+          runuser -u builder -- bash -c "cd '$builddir' && makepkg --noconfirm"
+          pkg=$(find "$builddir" -maxdepth 1 -type f -name 'cubic-fedora-*.pkg.tar.*' -print -quit)
+          test -n "$pkg" || { echo "No Arch package was produced" >&2; exit 1; }
+          echo "Built: $pkg"
+          bsdtar -tf "$pkg" >/dev/null
+          mkdir -p artifacts
+          cp "$pkg" artifacts/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cubic-fedora-arch
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 1
