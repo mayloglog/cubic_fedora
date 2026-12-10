@@ -207,4 +207,4 @@ jobs:
           name: cubic-fedora-${{ matrix.package }}
           path: artifacts/*
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 1
