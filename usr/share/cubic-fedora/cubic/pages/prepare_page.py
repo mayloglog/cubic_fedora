@@ -64,10 +64,12 @@ from cubic.utilities.processor import execute_synchronous, execute_asynchronous
 
 name = 'prepare_page'
 
-# The error message for the package query (if any). This value is set
-# by create_package_details_list() and its helper functions, and it is
-# displayed on the page by enter().
+# The error or warning message for the package query (if any). These
+# values are set by create_package_details_list() and its helpers, and
+# they are displayed on the page by enter(). A missing host rpm command
+# is fatal; a disk without a readable rpm database is only a warning.
 package_query_message = None
+package_query_is_fatal = True
 
 INITRAMFS_VERSION_PATTERN = re.compile(r'lib/modules/(\d[\d\.-]*\d)')
 
@@ -225,12 +227,18 @@ def enter(action, old_page=None):
         time.sleep(SLEEP_0500_MS)
         model.package_details_list = create_package_details_list(model.project.custom_root_directory)
         if not model.package_details_list and package_query_message:
-            # Display the specific error message for the package query.
+            # Display the specific error or warning for the package query.
             displayer.update_label('prepare_page__installed_packages_message', package_query_message, True)
-            displayer.update_status('prepare_page__installed_packages', ERROR)
-            logger.log_value('Do not propagate exception', package_query_message)
-            time.sleep(SLEEP_0500_MS)
-            return  # Stay on this page.
+            if package_query_is_fatal:
+                displayer.update_status('prepare_page__installed_packages', ERROR)
+                logger.log_value('Do not propagate exception', package_query_message)
+                time.sleep(SLEEP_0500_MS)
+                return  # Stay on this page.
+            # A Fedora family disk with no readable rpm database can still be
+            # customized and generated; only the package removal list is
+            # unavailable, so continue with an empty package details list.
+            displayer.update_status('prepare_page__installed_packages', OPTIONAL)
+            logger.log_value('Warning', package_query_message)
         if model.package_details_list:
             count = len(model.package_details_list)
             logger.log_value('Number of installed packages found', count)
@@ -1626,6 +1634,9 @@ def create_package_details_list(root_directory):
         A list of package details.
     """
 
+    global package_query_message
+    package_query_message = None
+
     logger.log_label('Create list of installed packages')
 
     package_details_list = []
@@ -1682,11 +1693,17 @@ def _create_rpm_package_details_list(root_directory):
     Create a list of installed package details for a Fedora family root
     file system, by querying the rpm database (see
     create_package_details_list() for the package details format).
+
+    Fedora 36+ moved the rpm database from /var/lib/rpm to
+    /usr/lib/sysimage/rpm (with /var/lib/rpm as a symlink), and rpm-ostree
+    systems use /usr/share/rpm. rpm --root does not reliably resolve a
+    relocated database, so try every known location explicitly.
     """
 
     global package_query_message
+    global package_query_is_fatal
     package_query_message = None
-    package_details_list = []
+    package_query_is_fatal = True
 
     # The rpm command must be installed on the host system (it is not
     # installed by default on Ubuntu). It is included in the Depends of
@@ -1696,21 +1713,72 @@ def _create_rpm_package_details_list(root_directory):
             'Error. The rpm package is required to read the package database of this Fedora family disk. '
             'Please install it (sudo apt install rpm) and try again.')
         logger.log_value('Error', package_query_message)
-        return package_details_list
+        return []
 
-    # Query the rpm database in the customized Linux file system. The
-    # "%{NAME}" and "%{VERSION}" query formats are separated by a tab
+    # The "%{NAME}" and "%{VERSION}" query formats are separated by a tab
     # character, to match the Debian family package details format.
-    command = 'rpm --root="%s" -qa --qf "%%{NAME}\\t%%{VERSION}\\n"' % (root_directory)
-    result, exit_status, signal_status = execute_synchronous(command)
+    query_format = '%%{NAME}\\t%%{VERSION}\\n'
+
+    # Different rpm versions interpret --dbpath either relative to --root,
+    # as an absolute path inside the target root, or as a host path. Try
+    # all three forms so the query works on old and new Fedora layouts.
+    db_paths = [(None, 'default rpm database')]
+    for relative_path in ('usr/lib/sysimage/rpm', 'var/lib/rpm', 'usr/share/rpm'):
+        db_paths.append((relative_path, relative_path))
+        db_paths.append(('/' + relative_path, '/' + relative_path))
+        host_path = os.path.join(root_directory, relative_path)
+        db_paths.append((host_path, host_path))
+
+    first_rpm_error = None
+    for db_path, location in db_paths:
+        if db_path is None:
+            command = 'rpm --root="%s" -qa --qf "%s"' % (root_directory, query_format)
+        else:
+            command = 'rpm --root="%s" --dbpath="%s" -qa --qf "%s"' % (
+                root_directory, db_path, query_format)
+        result, exit_status, signal_status = execute_synchronous(command)
+        if not first_rpm_error and result:
+            for line in result.splitlines():
+                if line and '\t' not in line:
+                    first_rpm_error = line
+                    break
+        package_details_list = _parse_rpm_query_result(result, log_skipped=False)
+        if package_details_list:
+            logger.log_value('RPM database found at', location)
+            return package_details_list
+
+    logger.log_value('RPM database queries attempted', len(db_paths))
+    if first_rpm_error:
+        logger.log_value('rpm query error', first_rpm_error)
+
+    # No readable database in this disk. This is not fatal: the disk can
+    # still be customized and generated; only the package removal list is
+    # unavailable.
+    package_query_is_fatal = False
+    package_query_message = (
+        'Warning. No readable rpm database was found in this Fedora family disk. '
+        'Checked the default location and /usr/lib/sysimage/rpm, /var/lib/rpm, '
+        '/usr/share/rpm under the custom root. The package removal list will '
+        'be empty; you can still customize and generate the disk.')
+    logger.log_value('Warning', package_query_message)
+    return []
+
+
+def _parse_rpm_query_result(result, log_skipped=True):
+    """
+    Convert the output of `rpm -qa --qf` into package details rows.
+    Blank lines and lines without a tab (rpm warnings and errors) are
+    skipped, so a failed query simply produces an empty list.
+    """
+
+    package_details_list = []
+    skipped_lines = []
 
     if result:
-        packages = result.splitlines()
-        for package in packages:
-            # Skip blank lines, and lines that do not contain a tab
-            # character (such as rpm warning or error messages).
+        for package in result.splitlines():
             if not package or '\t' not in package:
-                logger.log_value('Skipping line', package)
+                if package:
+                    skipped_lines.append(package)
                 continue
             package_name, package_version = package.split('\t', 1)
 
@@ -1723,6 +1791,9 @@ def _create_rpm_package_details_list(root_directory):
             # 5: package version
             package_details = [False, False, False, False, package_name, package_version]
             package_details_list.append(package_details)
+
+    if log_skipped and skipped_lines and not package_details_list:
+        logger.log_value('Skipped line from rpm query', skipped_lines[0])
 
     return package_details_list
 
